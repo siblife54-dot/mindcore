@@ -1,6 +1,8 @@
 const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
+const vm = require("node:vm");
+const { stripTypeScriptTypes } = require("node:module");
 const root = path.join(__dirname, "..", "supabase", "functions");
 const read = (fn, file) => fs.readFileSync(path.join(root, fn, file), "utf8");
 const student = read("get-student-homeworks", "index.ts");
@@ -8,7 +10,7 @@ const admin = read("get-homework-submissions", "index.ts");
 const studentHttp = read("get-student-homeworks", "http.ts");
 const adminHttp = read("get-homework-submissions", "http.ts");
 
-// The public preflight only establishes course existence and whether enabled Homework exists.
+// The public preflight establishes course existence and progression rules.
 const courseLookup = student.indexOf('.from("courses")');
 const lessonsLookup = student.indexOf('.from("lessons")');
 const homeworkLookup = student.indexOf('.from("lesson_homeworks")');
@@ -25,6 +27,71 @@ assert.strictEqual(student.match(/\.from\("lesson_homeworks"\)/g)?.length, 1,
   "The enabled Homework preflight result must be reused after authorization");
 assert(student.indexOf('.eq("is_enabled", true)') < studentAuth,
   "Only an enabled Homework may trigger student authorization");
+
+async function testProgressionRules() {
+  const lessons = ["intro", "optional", "approval", "submission", "disabled", "unknown"];
+  const homeworks = [
+    { lesson_id: "optional", is_enabled: true, unlock_rule: "independent" },
+    { lesson_id: "approval", is_enabled: true, unlock_rule: "after_approval" },
+    { lesson_id: "submission", is_enabled: true, unlock_rule: "after_submission" },
+    { lesson_id: "disabled", is_enabled: false, unlock_rule: "after_approval" },
+    { lesson_id: "unknown", is_enabled: true, unlock_rule: "future_rule" },
+    { lesson_id: "other-course", is_enabled: true, unlock_rule: "after_approval" },
+  ];
+  const rowsByTable = {
+    courses: [{ course_id: "test" }],
+    lessons: lessons.map((id) => ({ id, course_id: "test" })),
+    lesson_homeworks: homeworks,
+  };
+  let handler;
+  class HomeworkAuthError extends Error {
+    constructor(code, status) {
+      super(code);
+      this.code = code;
+      this.status = status;
+    }
+  }
+  vm.runInNewContext(stripTypeScriptTypes(student.replace(/^import .*;$/gm, "")), {
+    Deno: { serve: (serve) => { handler = serve; }, env: { get: () => "test" } },
+    HomeworkAuthError,
+    jsonResponse: (body, status = 200) => Response.json(body, { status }),
+    resolveStudentContext: () => assert.fail("progression rules do not require student authentication"),
+    createClient: () => ({
+      from(table) {
+        let rows = rowsByTable[table];
+        assert(rows, "progression rules must not query submissions");
+        const query = {
+          select() { return query; },
+          eq(column, value) {
+            rows = rows.filter((row) => row[column] === value);
+            return table === "lessons" ? { data: rows } : query;
+          },
+          in(column, values) {
+            rows = rows.filter((row) => values.includes(row[column]));
+            return query;
+          },
+          async maybeSingle() { return { data: rows[0] ?? null }; },
+          async order() { return { data: rows }; },
+        };
+        return query;
+      },
+    }),
+  });
+  const response = await handler(new Request("https://example.test", {
+    method: "POST",
+    body: JSON.stringify({ course_id: "test", mode: "progression_rules" }),
+  }));
+  assert.equal(response.status, 200);
+  assert.deepStrictEqual(await response.json(), {
+    ok: true,
+    manual_completion_lesson_ids: ["intro", "optional", "disabled"],
+  });
+}
+
+testProgressionRules().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
 
 // Enabled Homework remains authenticated, course-scoped, student-scoped and batched.
 const submissionQuery = student.indexOf('.from("homework_submissions")');
