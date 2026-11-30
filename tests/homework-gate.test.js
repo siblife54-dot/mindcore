@@ -192,6 +192,22 @@ assert.strictEqual(unresolved["lesson-2"], false, "new transitions fail closed a
 assert.strictEqual(access(["lesson-1", "lesson-2"], [], false)["lesson-2"], true,
   "completed lessons remain available after an API failure");
 
+const manualCompletionLessonIds = new Set(["101"]);
+const fallbackGate = accessibilityContext.getResolvedLessonHomeworkGate;
+assert.strictEqual(completionState(false, fallbackGate(lessons[0], null, false, manualCompletionLessonIds)).disabled, false,
+  "a lesson confirmed for manual completion can be marked after a status API failure");
+assert.strictEqual(completionState(false, fallbackGate(lessons[1], null, false, manualCompletionLessonIds)).disabled, true,
+  "a lesson absent from the manual-completion list still needs a resolved gate");
+assert.deepStrictEqual(plain(getAccessibilityModel(
+  lessons, ["lesson-1", "lesson-2"], null, false, manualCompletionLessonIds
+).map), { "lesson-1": true, "lesson-2": true, "lesson-3": false });
+assert.strictEqual(getAccessibilityModel(
+  lessons, ["lesson-1"], null, false, manualCompletionLessonIds
+).map["lesson-2"], true, "the manual mark opens the next lesson after a status API failure");
+assert.strictEqual(getAccessibilityModel(
+  [lessons[0], { ...lessons[1], is_locked: true }], ["lesson-1"], null, false, manualCompletionLessonIds
+).map["lesson-2"], false, "manual locks still apply with fallback rules");
+
 // Omitting Homework arguments preserves the legacy completion-only behavior for
 // preview/no-Telegram and lesson direct-access checks.
 assert.strictEqual(plain(getAccessibilityModel(lessons, ["lesson-1"]).map)["lesson-2"], true);

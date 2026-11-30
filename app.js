@@ -1222,7 +1222,7 @@
     return maxDay;
   }
 
-  function getAccessibilityModel(lessons, completed, homeworkByLesson, homeworkResolved) {
+  function getAccessibilityModel(lessons, completed, homeworkByLesson, homeworkResolved, manualCompletionLessonIds) {
     if (isPreviewMode()) {
       var map = {};
       lessons.forEach(function (lesson) {
@@ -1255,9 +1255,9 @@
       } else {
         var previousLesson = lessons[index - 1];
         var previousLessonCompleted = completed.includes(previousLesson.lesson_id);
-        var previousHomeworkGate = homeworkResolved === true
-          ? getLessonHomeworkGateState(previousLesson, homeworkByLesson)
-          : null;
+        var previousHomeworkGate = getResolvedLessonHomeworkGate(
+          previousLesson, homeworkByLesson, homeworkResolved, manualCompletionLessonIds
+        );
         isSequentiallyOpen = previousLessonCompleted
           && previousHomeworkGate !== null
           && previousHomeworkGate.satisfied === true;
@@ -2350,6 +2350,14 @@
     return getHomeworkGateState(homework);
   }
 
+  function getResolvedLessonHomeworkGate(lesson, homeworkByLesson, homeworkResolved, manualCompletionLessonIds) {
+    if (homeworkResolved === true) return getLessonHomeworkGateState(lesson, homeworkByLesson);
+    if (manualCompletionLessonIds && manualCompletionLessonIds.has(String(lesson.id))) {
+      return getHomeworkGateState(null);
+    }
+    return null;
+  }
+
   function getLessonCompletionControlState(isCompleted, gateState) {
     if (isCompleted) {
       return { disabled: true, text: t("lesson.completed"), reason: "completed" };
@@ -2425,27 +2433,55 @@
     var telegramInitData = getTelegramInitData();
     if (isPreviewMode() || !telegramInitData) return [];
 
-    var config = getConfig();
-    var response = await fetch(String(config.supabaseUrl || "").replace(/\/$/, "") + "/functions/v1/get-student-homeworks", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        apikey: config.supabaseAnonKey,
-        Authorization: "Bearer " + config.supabaseAnonKey
-      },
-      body: JSON.stringify({
-        course_id: getActiveCourseId(),
-        platform: "telegram",
-        platform_auth_data: telegramInitData
-      })
+    var payload = await requestStudentHomework({
+      course_id: getActiveCourseId(),
+      platform: "telegram",
+      platform_auth_data: telegramInitData
     });
-
-    if (!response.ok) throw new Error("Homework request failed");
-    var payload = await response.json();
-    if (!payload || payload.ok !== true || !Array.isArray(payload.homeworks)) {
-      throw new Error("Invalid Homework response");
-    }
+    if (!Array.isArray(payload.homeworks)) throw new Error("Invalid Homework response");
     return payload.homeworks;
+  }
+
+  async function requestStudentHomework(body) {
+    var config = getConfig();
+    var controller = new AbortController();
+    var timeout = setTimeout(function () { controller.abort(); }, 8000);
+    try {
+      var response = await fetch(String(config.supabaseUrl || "").replace(/\/$/, "") + "/functions/v1/get-student-homeworks", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: config.supabaseAnonKey,
+          Authorization: "Bearer " + config.supabaseAnonKey
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      });
+      if (!response.ok) throw new Error("Homework request failed (HTTP " + response.status + ")");
+      var payload = await response.json();
+      if (!payload || payload.ok !== true) throw new Error("Invalid Homework response");
+      return payload;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async function fetchManualCompletionLessonIds() {
+    try {
+      var payload = await requestStudentHomework({
+        course_id: getActiveCourseId(),
+        mode: "progression_rules"
+      });
+      if (!Array.isArray(payload.manual_completion_lesson_ids)) throw new Error("Invalid progression rules");
+      return new Set(payload.manual_completion_lesson_ids.filter(function (id) {
+        return typeof id === "string" && id.length > 0;
+      }));
+    } catch (error) {
+      console.warn("[MindCore] Lesson progression rules could not be loaded", {
+        error_type: error instanceof Error ? error.name : "UnknownError"
+      });
+      return null;
+    }
   }
 
   async function submitStudentHomeworkText(homework, text) {
@@ -3055,17 +3091,15 @@
     var usesTelegramHomework = !isPreviewMode() && Boolean(getTelegramInitData());
     var dashboardHomeworkByLesson;
     var dashboardHomeworkResolved = false;
+    var manualCompletionLessonIds = null;
 
     if (usesTelegramHomework) {
       try {
         dashboardHomeworkByLesson = buildHomeworkByLesson(await fetchStudentHomeworks());
         dashboardHomeworkResolved = true;
       } catch (error) {
-        // Do not expose request/auth details. An unresolved gate deliberately
-        // fails closed for new transitions in getAccessibilityModel().
         console.error("[MindCore] Dashboard Homework error", { error_type: "homework_fetch_failed" });
-        dashboardHomeworkByLesson = {};
-        dashboardHomeworkResolved = false;
+        manualCompletionLessonIds = await fetchManualCompletionLessonIds();
       }
 
       if (dashboardHomeworkResolved) {
@@ -3093,7 +3127,7 @@
     }
 
     var accessModel = usesTelegramHomework
-      ? getAccessibilityModel(lessons, completed, dashboardHomeworkByLesson, dashboardHomeworkResolved)
+      ? getAccessibilityModel(lessons, completed, dashboardHomeworkByLesson, dashboardHomeworkResolved, manualCompletionLessonIds)
       : getAccessibilityModel(lessons, completed);
 
     await renderNutritionCard();
@@ -3463,10 +3497,12 @@
     if (usesTelegramHomework) {
       var earlyHomeworkResult = await homeworkRequest;
       if (earlyHomeworkResult.error) {
-        resolvedHomeworkGate = null;
         console.warn("[MindCore] Student Homework could not be loaded", {
           error_type: earlyHomeworkResult.error instanceof Error ? earlyHomeworkResult.error.name : "UnknownError"
         });
+        resolvedHomeworkGate = getResolvedLessonHomeworkGate(
+          lesson, null, false, await fetchManualCompletionLessonIds()
+        );
       } else {
         var earlyHomeworkByLesson = buildHomeworkByLesson(earlyHomeworkResult.homeworks);
         resolvedHomework = earlyHomeworkByLesson[String(lesson.id)] || null;
