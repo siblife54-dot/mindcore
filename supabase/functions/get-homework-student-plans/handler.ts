@@ -1,3 +1,4 @@
+import { getTelegramChannelToken, loadCourseTelegramCredentials } from "../_shared/course-telegram.ts";
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { HomeworkAuthError, requireCourseOwnership, resolveAdminContext } from "../_shared/homework-auth.ts";
 
@@ -97,12 +98,11 @@ export async function handleRequest(request: Request, deps: Dependencies): Promi
     if (integration.error) throw new HomeworkAuthError("server_error", 500);
     const channels = parsePlans(integration.data?.telegram_plan_channels);
     if (!channels) return json({ ok: false, error: { code: "configuration_error" } }, 409);
-    const token = await supabase.rpc("get_course_telegram_bot_token", { p_course_id: courseId });
-    if (token.error || typeof token.data !== "string" || !token.data.trim()) {
-      throw new HomeworkAuthError("server_error", 500);
-    }
-    const checks = await Promise.all(channels.map((plan) =>
-      membership(deps.fetchTelegram, token.data, plan.chat_id, userId)));
+    const credentials = await loadCourseTelegramCredentials(supabase, courseId);
+    const checks = await Promise.all(channels.map((plan) => {
+      const token = getTelegramChannelToken(credentials, plan.chat_id);
+      return token ? membership(deps.fetchTelegram, token, plan.chat_id, userId) : "error";
+    }));
     const plans = channels.filter((_, index) => checks[index] === "member")
       .map(({ code, label }) => ({ code, label }));
     const complete = !checks.includes("error");

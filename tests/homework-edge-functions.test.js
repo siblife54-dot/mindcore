@@ -57,7 +57,12 @@ assert(submissions.includes("attachments: (attachmentsByAttempt.get(attempt.id) 
 assert(submissions.includes("latest_attempt: publicAttempt(latest)"), "List response contract must remain attachment-free");
 
 // Presigned upload URLs are issued only from authenticated, course-scoped server state.
-assert(!upload.includes("../_shared/"), "Dashboard-deployed function must be self-contained");
+for (const fn of ["check-course-access", "create-homework-upload-url", "finalize-homework-attempt", "get-student-homework-attachment-url"]) {
+  const index = read(fn, "index.ts");
+  assert(index.includes('from "../_shared/course-telegram.ts"'));
+  assert(index.includes("await verifyCourseTelegramInitData("));
+  assert(!index.includes("get_course_telegram_bot_token"), "Student handlers must use the shared verifier");
+}
 assert(!upload.includes("input.product_user_id"), "Client product_user_id must never be read");
 assert(upload.indexOf("resolveStudentContext(supabase") < upload.indexOf('.from("lesson_homeworks")'));
 assert(upload.indexOf("resolveStudentContext(supabase") < upload.indexOf("new S3Client"));
@@ -80,7 +85,6 @@ assert(upload.includes("UUID.test(input.homework_id)"), "Homework IDs must remai
 assert(!fs.existsSync(path.join(root, "homework-s3-check", "index.ts")), "Temporary S3 check must be removed");
 
 // Finalization trusts authenticated context and server-observed S3 metadata only.
-assert(!finalize.includes("../_shared/"));
 const finalizeAuth = finalize.indexOf("resolveStudentContext(supabase");
 const finalizeHead = finalize.indexOf("new HeadObjectCommand");
 const finalizeCopy = finalize.indexOf("new CopyObjectCommand");
