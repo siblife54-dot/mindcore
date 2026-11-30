@@ -2445,7 +2445,7 @@
   async function requestStudentHomework(body) {
     var config = getConfig();
     var controller = new AbortController();
-    var timeout = setTimeout(function () { controller.abort(); }, 8000);
+    var timeout = setTimeout(function () { controller.abort(); }, 25000);
     try {
       var response = await fetch(String(config.supabaseUrl || "").replace(/\/$/, "") + "/functions/v1/get-student-homeworks", {
         method: "POST",
@@ -2457,13 +2457,45 @@
         body: JSON.stringify(body),
         signal: controller.signal
       });
-      if (!response.ok) throw new Error("Homework request failed (HTTP " + response.status + ")");
-      var payload = await response.json();
+      var payload = await response.json().catch(function () { return null; });
+      if (!response.ok) {
+        var error = new Error("Homework request failed");
+        error.status = response.status;
+        var code = payload && payload.error && payload.error.code;
+        if (typeof code === "string" && /^[a-z][a-z0-9_]{0,49}$/i.test(code)) error.code = code;
+        throw error;
+      }
       if (!payload || payload.ok !== true) throw new Error("Invalid Homework response");
       return payload;
     } finally {
       clearTimeout(timeout);
     }
+  }
+
+  function getHomeworkLoadErrorCode(error) {
+    if (error.status) return [error.status, error.code].filter(Boolean).join(" / ");
+    if (error.name === "AbortError") return "timeout";
+    return error instanceof TypeError ? "network_error" : "invalid_response";
+  }
+
+  function renderHomeworkLoadError(error, retry) {
+    var host = document.getElementById("lessonHomeworkHost");
+    if (!host) return;
+
+    var notice = document.createElement("p");
+    notice.setAttribute("role", "status");
+    notice.textContent = t("homework.checkError") + " (" + getHomeworkLoadErrorCode(error) + ")";
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn";
+    button.textContent = t("common.retry");
+    button.addEventListener("click", async function () {
+      button.disabled = true;
+      notice.textContent = t("homework.checking");
+      await retry();
+    });
+    host.replaceChildren(notice, button);
+    host.hidden = false;
   }
 
   async function fetchManualCompletionLessonIds() {
@@ -3098,7 +3130,7 @@
         dashboardHomeworkByLesson = buildHomeworkByLesson(await fetchStudentHomeworks());
         dashboardHomeworkResolved = true;
       } catch (error) {
-        console.error("[MindCore] Dashboard Homework error", { error_type: "homework_fetch_failed" });
+        console.error("[MindCore] Dashboard Homework error", { code: getHomeworkLoadErrorCode(error) });
         manualCompletionLessonIds = await fetchManualCompletionLessonIds();
       }
 
@@ -3442,15 +3474,9 @@
 
     var isLessonCompleted = completed.includes(lesson.lesson_id);
     var usesTelegramHomework = !isPreviewMode() && Boolean(getTelegramInitData());
-    var homeworkRequest = usesTelegramHomework
-      ? fetchStudentHomeworks().then(function (homeworks) {
-          return { homeworks: homeworks, error: null };
-        }, function (error) {
-          return { homeworks: null, error: error };
-        })
-      : null;
     var resolvedHomeworkGate = usesTelegramHomework ? null : getHomeworkGateState(null);
     var resolvedHomework = null;
+    var homeworkLoadError = null;
     var completeBtn = document.getElementById("completeBtn");
     var autoCompletionGuard = { started: false };
 
@@ -3494,26 +3520,34 @@
       });
     }
 
-    if (usesTelegramHomework) {
-      var earlyHomeworkResult = await homeworkRequest;
-      if (earlyHomeworkResult.error) {
+    async function loadLessonHomework() {
+      var homeworks;
+      try {
+        homeworks = await fetchStudentHomeworks();
+      } catch (error) {
+        homeworkLoadError = error;
         console.warn("[MindCore] Student Homework could not be loaded", {
-          error_type: earlyHomeworkResult.error instanceof Error ? earlyHomeworkResult.error.name : "UnknownError"
+          code: getHomeworkLoadErrorCode(error)
         });
         resolvedHomeworkGate = getResolvedLessonHomeworkGate(
           lesson, null, false, await fetchManualCompletionLessonIds()
         );
-      } else {
-        var earlyHomeworkByLesson = buildHomeworkByLesson(earlyHomeworkResult.homeworks);
-        resolvedHomework = earlyHomeworkByLesson[String(lesson.id)] || null;
-        resolvedHomeworkGate = getLessonHomeworkGateState(lesson, earlyHomeworkByLesson);
-        if (shouldAutoCompleteHomework(isLessonCompleted, resolvedHomework)) {
-          if (main) main.hidden = true;
-          stateBox.hidden = false;
-          stateBox.classList.remove("skeleton");
-          stateBox.textContent = t("lesson.openingNext");
-          if (await autoCompleteHomeworkIfAccepted(resolvedHomework)) return;
-        }
+        return;
+      }
+      homeworkLoadError = null;
+      var homeworkByLesson = buildHomeworkByLesson(homeworks);
+      resolvedHomework = homeworkByLesson[String(lesson.id)] || null;
+      resolvedHomeworkGate = getLessonHomeworkGateState(lesson, homeworkByLesson);
+    }
+
+    if (usesTelegramHomework) {
+      await loadLessonHomework();
+      if (shouldAutoCompleteHomework(isLessonCompleted, resolvedHomework)) {
+        if (main) main.hidden = true;
+        stateBox.hidden = false;
+        stateBox.classList.remove("skeleton");
+        stateBox.textContent = t("lesson.openingNext");
+        if (await autoCompleteHomeworkIfAccepted(resolvedHomework)) return;
       }
     }
 
@@ -3777,18 +3811,24 @@
       }, 250);
     });
 
-    if (usesTelegramHomework) {
-      if (resolvedHomeworkGate) {
-        updateCompletionControl(resolvedHomeworkGate);
-        void renderLessonHomework(lesson, resolvedHomework, function (updatedHomework) {
-          resolvedHomeworkGate = getHomeworkGateState(updatedHomework);
-          if (!shouldAutoCompleteHomework(isLessonCompleted, updatedHomework)) updateCompletionControl(resolvedHomeworkGate);
-          void autoCompleteHomeworkIfAccepted(updatedHomework);
+    function renderLoadedHomework() {
+      updateCompletionControl(resolvedHomeworkGate);
+      if (homeworkLoadError) {
+        renderHomeworkLoadError(homeworkLoadError, async function () {
+          await loadLessonHomework();
+          renderLoadedHomework();
+          if (!homeworkLoadError) void autoCompleteHomeworkIfAccepted(resolvedHomework);
         });
-      } else {
-        updateCompletionControl(null);
+        return;
       }
+      void renderLessonHomework(lesson, resolvedHomework, function (updatedHomework) {
+        resolvedHomeworkGate = getHomeworkGateState(updatedHomework);
+        if (!shouldAutoCompleteHomework(isLessonCompleted, updatedHomework)) updateCompletionControl(resolvedHomeworkGate);
+        void autoCompleteHomeworkIfAccepted(updatedHomework);
+      });
     }
+
+    if (usesTelegramHomework) renderLoadedHomework();
   }
 
   function pluralizeRu(count, forms) {

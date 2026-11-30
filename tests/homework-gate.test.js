@@ -222,7 +222,8 @@ const renderLessonEnd = js.indexOf("  function pluralizeRu", renderLessonStart);
 const completionSource = js.slice(renderLessonStart, renderLessonEnd);
 assert(completionSource.includes('reason: "loading"'));
 assert(completionSource.includes("resolvedHomeworkGate.satisfied !== true"));
-assert(completionSource.includes("updateCompletionControl(null)"), "Homework errors must fail closed");
+assert(completionSource.includes("updateCompletionControl(resolvedHomeworkGate)"), "The resolved gate must control the completion button");
+assert(completionSource.includes("renderHomeworkLoadError(homeworkLoadError"), "Homework errors must offer an in-place retry");
 assert.strictEqual((completionSource.match(/fetchStudentHomeworks\(\)/g) || []).length, 1);
 assert(completionSource.includes("!isPreviewMode() && Boolean(getTelegramInitData())"));
 assert(completionSource.includes("resolvedHomeworkGate = getHomeworkGateState(updatedHomework)"));
@@ -258,7 +259,7 @@ for (const forbiddenNavigation of ["location.reload", "navigateInternally(", "wi
   assert(!dashboardSource.includes(forbiddenNavigation), `dashboard reconciliation must not navigate via ${forbiddenNavigation}`);
 }
 
-const earlyHomeworkAwait = completionSource.indexOf("var earlyHomeworkResult = await homeworkRequest");
+const earlyHomeworkAwait = completionSource.indexOf("await loadLessonHomework();");
 assert(earlyHomeworkAwait >= 0, "lesson must await its single Homework request early");
 assert(earlyHomeworkAwait < completionSource.indexOf("main.hidden = false"), "Homework must resolve before showing lesson main");
 assert(earlyHomeworkAwait < completionSource.indexOf("fetchLessonBlocks(lesson.id)"), "Homework must resolve before loading blocks");
@@ -419,7 +420,38 @@ async function testDashboardReconciliation() {
     "the next transition must remain closed by the preserved Homework gate");
 }
 
-Promise.all([testAutoCompletion(), testDashboardReconciliation()]).then(function () {
+async function testHomeworkLoadFailure() {
+  const host = { hidden: true, replaceChildren(...children) { this.children = children; } };
+  const context = {
+    getConfig: () => ({ supabaseUrl: "https://example.test" }),
+    AbortController, setTimeout, clearTimeout,
+    fetch: async () => Response.json({ ok: false, error: { code: "course_access_denied" } }, { status: 403 }),
+    t: (key) => labels[key] || key,
+    document: {
+      getElementById: () => host,
+      createElement: () => ({
+        setAttribute() {},
+        addEventListener(event, handler) { this[event] = handler; }
+      }),
+    },
+  };
+  const start = js.indexOf("  async function requestStudentHomework(body)");
+  const end = js.indexOf("  async function fetchManualCompletionLessonIds()", start);
+  vm.runInNewContext(js.slice(start, end), context);
+  await assert.rejects(context.requestStudentHomework({}), (error) => {
+    assert.strictEqual(context.getHomeworkLoadErrorCode(error), "403 / course_access_denied");
+    return true;
+  });
+  let retried = false;
+  context.renderHomeworkLoadError({ status: 403, code: "course_access_denied" }, () => { retried = true; });
+  assert.strictEqual(host.hidden, false);
+  assert.match(host.children[0].textContent, /403 \/ course_access_denied/);
+  await host.children[1].click();
+  assert.strictEqual(host.children[1].disabled, true);
+  assert.strictEqual(retried, true);
+}
+
+Promise.all([testAutoCompletion(), testDashboardReconciliation(), testHomeworkLoadFailure()]).then(function () {
   console.log("Homework gate regression assertions passed");
 }).catch(function (error) {
   console.error(error);
