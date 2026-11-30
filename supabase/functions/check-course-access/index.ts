@@ -1,17 +1,17 @@
+import {
+  CourseTelegramConfigurationError,
+  getTelegramChannelToken,
+  loadCourseTelegramCredentials,
+  TelegramInitDataError,
+  verifyCourseTelegramInitData,
+} from "../_shared/course-telegram.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-
-const MAX_INIT_DATA_AGE_SECONDS = 86400;
-const MAX_INIT_DATA_FUTURE_SKEW_SECONDS = 300;
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-
-type TelegramInitDataValidation =
-  | { ok: true; telegramUserId: number }
-  | { ok: false; reason: "telegram_auth_expired" | "telegram_user_not_found" };
 
 type TelegramChatMember = {
   status?: string;
@@ -26,99 +26,6 @@ function jsonResponse(body: unknown, status = 200) {
       "Content-Type": "application/json",
     },
   });
-}
-
-function bytesToHex(bytes: ArrayBuffer | Uint8Array) {
-  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-
-  return Array.from(view)
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-function safeEqual(left: string, right: string) {
-  const leftBytes = new TextEncoder().encode(left);
-  const rightBytes = new TextEncoder().encode(right);
-  const maxLength = Math.max(leftBytes.length, rightBytes.length);
-  let diff = leftBytes.length ^ rightBytes.length;
-
-  for (let index = 0; index < maxLength; index += 1) {
-    diff |= (leftBytes[index] ?? 0) ^ (rightBytes[index] ?? 0);
-  }
-
-  return diff === 0;
-}
-
-async function hmacSha256(key: string | Uint8Array, data: string) {
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw",
-    typeof key === "string" ? new TextEncoder().encode(key) : key,
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-
-  return new Uint8Array(
-    await crypto.subtle.sign("HMAC", cryptoKey, new TextEncoder().encode(data))
-  );
-}
-
-async function validateTelegramInitData(
-  telegramInitData: string,
-  botToken: string
-): Promise<TelegramInitDataValidation> {
-  const params = new URLSearchParams(telegramInitData);
-  const receivedHash = params.get("hash");
-
-  if (!receivedHash) {
-    return { ok: false, reason: "telegram_user_not_found" };
-  }
-
-  params.delete("hash");
-
-  const dataCheckString = Array.from(params.entries())
-    .sort(([leftKey], [rightKey]) => leftKey.localeCompare(rightKey))
-    .map(([key, value]) => `${key}=${value}`)
-    .join("\n");
-
-  const secretKey = await hmacSha256("WebAppData", botToken);
-  const calculatedHash = bytesToHex(await hmacSha256(secretKey, dataCheckString));
-
-  if (!safeEqual(calculatedHash, receivedHash)) {
-    return { ok: false, reason: "telegram_user_not_found" };
-  }
-
-  const authDateValue = params.get("auth_date");
-  const authDate = authDateValue ? Number(authDateValue) : NaN;
-  const nowSeconds = Math.floor(Date.now() / 1000);
-
-  if (
-    !Number.isFinite(authDate) ||
-    authDate <= 0 ||
-    authDate > nowSeconds + MAX_INIT_DATA_FUTURE_SKEW_SECONDS ||
-    nowSeconds - authDate > MAX_INIT_DATA_AGE_SECONDS
-  ) {
-    return { ok: false, reason: "telegram_auth_expired" };
-  }
-
-  const userValue = params.get("user");
-
-  if (!userValue) {
-    return { ok: false, reason: "telegram_user_not_found" };
-  }
-
-  try {
-    const user = JSON.parse(userValue);
-    const telegramUserId = user?.id;
-
-    if (typeof telegramUserId !== "number") {
-      return { ok: false, reason: "telegram_user_not_found" };
-    }
-
-    return { ok: true, telegramUserId };
-  } catch (_error) {
-    return { ok: false, reason: "telegram_user_not_found" };
-  }
 }
 
 async function checkTelegramChannelMember(
@@ -237,41 +144,30 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const { data: botToken, error: tokenError } = await supabase.rpc(
-      "get_course_telegram_bot_token",
-      {
-        p_course_id: course_id,
-      }
-    );
-
-    if (tokenError) {
-      console.error("Telegram bot token load error", {
-        course_id,
-        error: tokenError.message,
-      });
+    const credentials = await loadCourseTelegramCredentials(supabase, course_id).catch((error) => {
+      if (error instanceof CourseTelegramConfigurationError) return null;
+      throw error;
+    });
+    if (!credentials) {
+      return jsonResponse({ allowed: false, reason: "telegram_bot_token_not_configured" }, 500);
     }
 
-    if (tokenError || typeof botToken !== "string" || botToken === "") {
-      return jsonResponse(
-        { allowed: false, reason: "telegram_bot_token_not_configured" },
-        500
-      );
+    const identity = await verifyCourseTelegramInitData(telegram_init_data, credentials).catch((error) => {
+      if (error instanceof TelegramInitDataError) return error;
+      throw error;
+    });
+    if (identity instanceof TelegramInitDataError) {
+      return jsonResponse({ allowed: false, reason: identity.reason }, 401);
     }
-
-    const validation = await validateTelegramInitData(
-      telegram_init_data,
-      botToken
-    );
-
-    if (!validation.ok) {
-      return jsonResponse({ allowed: false, reason: validation.reason }, 401);
+    const telegramUserId = identity.numericTelegramUserId;
+    if (telegramUserId === null || !Number.isSafeInteger(telegramUserId) || telegramUserId <= 0) {
+      return jsonResponse({ allowed: false, reason: "telegram_user_not_found" }, 401);
     }
-
-    const membership = await checkTelegramChannelMember(
-      botToken,
-      channelId.trim(),
-      validation.telegramUserId
-    );
+    const channelToken = getTelegramChannelToken(credentials, channelId);
+    if (!channelToken) {
+      return jsonResponse({ allowed: false, reason: "telegram_bot_token_not_configured" }, 500);
+    }
+    const membership = await checkTelegramChannelMember(channelToken, channelId.trim(), telegramUserId);
 
     if (!membership.ok) {
       console.error("Telegram API error", {

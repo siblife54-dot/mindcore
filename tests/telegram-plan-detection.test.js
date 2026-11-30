@@ -6,8 +6,10 @@ const { stripTypeScriptTypes } = require("node:module");
 const root = path.join(__dirname, "..");
 const source = (file) => fs.readFileSync(path.join(root, file), "utf8");
 const moduleUrl = (code) => "data:text/javascript;base64," + Buffer.from(code).toString("base64");
-const authUrl = moduleUrl(stripTypeScriptTypes(source("supabase/functions/_shared/homework-auth.ts"), { mode: "transform" }));
-const handlerUrl = moduleUrl(stripTypeScriptTypes(source("supabase/functions/get-homework-student-plans/handler.ts"), { mode: "transform" })
+const telegramUrl = moduleUrl(stripTypeScriptTypes(source("supabase/functions/_shared/course-telegram.ts"), { mode: "transform" }));
+const resolveTelegram = (code) => code.replace('"../_shared/course-telegram.ts"', JSON.stringify(telegramUrl));
+const authUrl = moduleUrl(resolveTelegram(stripTypeScriptTypes(source("supabase/functions/_shared/homework-auth.ts"), { mode: "transform" })));
+const handlerUrl = moduleUrl(resolveTelegram(stripTypeScriptTypes(source("supabase/functions/get-homework-student-plans/handler.ts"), { mode: "transform" }))
   .replace('"../_shared/homework-auth.ts"', JSON.stringify(authUrl)));
 const studentId = "11111111-1111-4111-8111-111111111111";
 const otherId = "22222222-2222-4222-8222-222222222222";
@@ -31,8 +33,11 @@ function fixture(options = {}) {
     async rpc(name, args) {
       trace.push({ rpc: name, args });
       if (name === "hash_admin_session_token") return { data: "hash", error: null };
-      assert.equal(name, "get_course_telegram_bot_token");
       assert.deepEqual(args, { p_course_id: "course_a" });
+      if (name === "get_course_telegram_bot_config") {
+        return { data: options.botConfig ?? { mode: "legacy" }, error: null };
+      }
+      assert.equal(name, "get_course_telegram_bot_token");
       return { data: options.missingToken ? null : "private-test-token", error: null };
     },
     from(table) {
@@ -54,7 +59,11 @@ function fixture(options = {}) {
     async fetchTelegram(url, init) {
       const body = JSON.parse(init.body);
       calls.push(body);
-      assert.equal(url, "https://api.telegram.org/botprivate-test-token/getChatMember");
+      const token = options.botConfig?.mode === "multi"
+        ? options.botConfig.bots.find((bot) => bot.id === options.botConfig.channels.find((channel) => channel.chat_id === body.chat_id)?.bot_id)?.token
+        : "private-test-token";
+      assert(token, "Missing channel mappings must not call Telegram");
+      assert.equal(url, `https://api.telegram.org/bot${token}/getChatMember`);
       assert.equal(body.user_id, "123456");
       assert(init.signal instanceof AbortSignal, "Telegram requests need a bounded timeout");
       const result = (options.results ?? ["member", "left", "kicked"])[channels.findIndex((p) => p.chat_id === body.chat_id)];
@@ -132,6 +141,21 @@ function fixture(options = {}) {
     r = await run({ tables: { course_integrations: [{ course_id: "course_a", telegram_plan_channels: config }] } });
     assert.equal(r.response.status, 409); assert.equal(r.calls.length, 0);
   }
+  const bots = ["101", "102", "103"].map((id) => ({ id, token: id + ":private-test-token" }));
+  const channelBots = channels.map((channel, index) => ({ chat_id: channel.chat_id, bot_id: bots[index].id }));
+  const botConfig = { mode: "multi", bots, channels: channelBots };
+  r = await run({ botConfig });
+  assert.equal(r.data.status, "detected");
+  assert.equal(r.calls.length, 3);
+  assert(!r.trace.some((item) => item.rpc === "get_course_telegram_bot_token"));
+  r = await run({ botConfig: { ...botConfig, channels: channelBots.slice(1) }, results: ["left", "member", "left"] });
+  assert.equal(r.data.status, "telegram_error");
+  assert.equal(r.data.complete, false);
+  assert.deepEqual(r.data.plans, [{ code: "plan_2", label: "Plan 2" }]);
+  assert.equal(r.calls.length, 2);
+  r = await run({ botConfig: { mode: "multi", bots: [], channels: [] } });
+  assert.equal(r.response.status, 500);
+  assert(!r.trace.some((item) => item.rpc === "get_course_telegram_bot_token"));
   r = await run({ missingToken: true }); assert.equal(r.response.status, 500); assert.equal(r.calls.length, 0);
   for (const errorTable of ["course_settings", "product_users", "webapp_users", "course_integrations"]) {
     r = await run({ errorTable }); assert.equal(r.response.status, 500); assert.equal(r.calls.length, 0);

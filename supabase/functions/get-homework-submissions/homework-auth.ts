@@ -1,3 +1,9 @@
+import {
+  getTelegramChannelToken,
+  loadCourseTelegramCredentials,
+  TelegramInitDataError,
+  verifyCourseTelegramInitData,
+} from "../_shared/course-telegram.ts";
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 export type HomeworkAuthErrorCode =
@@ -78,91 +84,6 @@ export async function requireCourseOwnership(
   return data;
 }
 
-export type VerifiedPlatformUser = {
-  platform: "telegram";
-  platformUserId: string;
-  firstName: string;
-  lastName: string;
-  username: string;
-  photoUrl: string;
-};
-
-const MAX_INIT_DATA_AGE_SECONDS = 86_400;
-const MAX_INIT_DATA_FUTURE_SKEW_SECONDS = 300;
-
-async function hmacSha256(key: string | Uint8Array, value: string) {
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw",
-    typeof key === "string" ? new TextEncoder().encode(key) : key,
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  return new Uint8Array(
-    await crypto.subtle.sign("HMAC", cryptoKey, new TextEncoder().encode(value)),
-  );
-}
-
-function toHex(bytes: Uint8Array) {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-function safeEqual(left: string, right: string) {
-  const a = new TextEncoder().encode(left.toLowerCase());
-  const b = new TextEncoder().encode(right.toLowerCase());
-  let difference = a.length ^ b.length;
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    difference |= (a[index] ?? 0) ^ (b[index] ?? 0);
-  }
-  return difference === 0;
-}
-
-/** Verify signed Telegram WebApp initData; initDataUnsafe is never accepted. */
-export async function verifyTelegramInitData(
-  initData: string,
-  botToken: string,
-): Promise<VerifiedPlatformUser> {
-  if (!initData || !botToken) throw new HomeworkAuthError("invalid_platform_auth", 401);
-  const params = new URLSearchParams(initData);
-  const receivedHash = params.get("hash");
-  if (!receivedHash || !/^[a-f\d]{64}$/i.test(receivedHash)) {
-    throw new HomeworkAuthError("invalid_platform_auth", 401);
-  }
-  params.delete("hash");
-  const checkString = Array.from(params.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, value]) => `${key}=${value}`).join("\n");
-  const secret = await hmacSha256("WebAppData", botToken);
-  const expectedHash = toHex(await hmacSha256(secret, checkString));
-  if (!safeEqual(expectedHash, receivedHash)) {
-    throw new HomeworkAuthError("invalid_platform_auth", 401);
-  }
-
-  const authDate = Number(params.get("auth_date"));
-  const now = Math.floor(Date.now() / 1000);
-  if (!Number.isInteger(authDate) || authDate <= 0 ||
-    authDate > now + MAX_INIT_DATA_FUTURE_SKEW_SECONDS ||
-    now - authDate > MAX_INIT_DATA_AGE_SECONDS) {
-    throw new HomeworkAuthError("invalid_platform_auth", 401);
-  }
-
-  try {
-    const user = JSON.parse(params.get("user") ?? "null");
-    if (!user || !(typeof user.id === "number" || typeof user.id === "string") ||
-      !String(user.id).trim()) throw new Error("invalid user");
-    return {
-      platform: "telegram",
-      platformUserId: String(user.id),
-      firstName: typeof user.first_name === "string" ? user.first_name : "",
-      lastName: typeof user.last_name === "string" ? user.last_name : "",
-      username: typeof user.username === "string" ? user.username : "",
-      photoUrl: typeof user.photo_url === "string" ? user.photo_url : "",
-    };
-  } catch (_error) {
-    throw new HomeworkAuthError("invalid_platform_auth", 401);
-  }
-}
-
 export type StudentContext = {
   courseId: string;
   webappUserId: string;
@@ -227,14 +148,11 @@ export async function resolveStudentContext(
   if (courseError) throw new HomeworkAuthError("server_error", 500);
   if (!course) throw new HomeworkAuthError("course_not_found", 404);
 
-  const { data: botToken, error: tokenError } = await supabase.rpc(
-    "get_course_telegram_bot_token",
-    { p_course_id: input.courseId },
-  );
-  if (tokenError || typeof botToken !== "string" || !botToken) {
-    throw new HomeworkAuthError("server_error", 500);
-  }
-  const identity = await verifyTelegramInitData(input.platformAuthData, botToken);
+  const credentials = await loadCourseTelegramCredentials(supabase, input.courseId);
+  const identity = await verifyCourseTelegramInitData(input.platformAuthData, credentials).catch((error) => {
+    if (error instanceof TelegramInitDataError) throw new HomeworkAuthError("invalid_platform_auth", 401);
+    throw error;
+  });
 
   const { data: settings, error: settingsError } = await supabase
     .from("course_settings")
@@ -247,11 +165,9 @@ export async function resolveStudentContext(
     if (typeof channelId !== "string" || !channelId.trim()) {
       throw new HomeworkAuthError("server_error", 500);
     }
-    await requireTelegramChannelMembership(
-      botToken,
-      channelId,
-      identity.platformUserId,
-    );
+    const channelToken = getTelegramChannelToken(credentials, channelId);
+    if (!channelToken) throw new HomeworkAuthError("server_error", 500);
+    await requireTelegramChannelMembership(channelToken, channelId, identity.platformUserId);
   } else if (settings.access_mode !== "open") {
     throw new HomeworkAuthError("course_access_denied", 403);
   }
