@@ -2775,6 +2775,31 @@ body[data-page="admin"] {
   border-spacing: 0;
 }
 
+.admin-students-pagination {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  color: var(--admin-text-secondary);
+  font-size: 13px;
+}
+
+.admin-students-pagination button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.admin-students-plan-cell .admin-homework-plan-badge,
+.admin-student-details-badges .admin-homework-plan-badge {
+  margin-inline-start: 0;
+}
+
+.admin-student-row-mobile-username {
+  display: none;
+}
+
 .admin-students-table th,
 .admin-students-table td {
   padding: 14px 16px;
@@ -3025,12 +3050,19 @@ body[data-page="admin"] {
   min-width: 0;
 }
 
-.admin-student-details-title span:first-child {
+.admin-student-details-title > span:first-child {
   color: var(--muted);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.055em;
   text-transform: uppercase;
+}
+
+.admin-student-details-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .admin-student-details-title h3 {
@@ -3360,6 +3392,53 @@ body[data-page="admin"] {
 }
 
 @media (max-width: 640px) {
+  .admin-students-table--with-plans {
+    min-width: 0;
+    table-layout: fixed;
+  }
+
+  .admin-students-table--with-plans .admin-students-secondary-column,
+  .admin-students-table--with-plans .admin-students-username-column {
+    display: none;
+  }
+
+  .admin-students-table--with-plans th:first-child { width: 42%; }
+  .admin-students-table--with-plans #studentsPlanColumn { width: 32%; }
+
+  .admin-students-table--with-plans th,
+  .admin-students-table--with-plans .admin-students-row td {
+    padding: 8px 4px;
+    overflow-wrap: anywhere;
+  }
+
+  .admin-students-table--with-plans .admin-student-row-title {
+    gap: 3px;
+  }
+
+  .admin-students-table--with-plans .admin-student-row-mobile-username {
+    display: block;
+    margin-inline-start: 21px;
+    color: var(--admin-text-secondary);
+    font-size: 12px;
+  }
+
+  .admin-students-table--with-plans .admin-student-status {
+    white-space: normal;
+    line-height: 1.25;
+    padding-inline: 5px;
+  }
+
+  .admin-students-plan-cell .admin-homework-plan-badge {
+    padding-inline: 5px;
+    font-size: 11px;
+  }
+
+  .admin-students-table--with-plans .admin-student-details-accordion {
+    max-height: none;
+    overflow: visible;
+    animation: none;
+  }
+
   .admin-student-details-row td {
     padding: 0 8px 14px;
   }
