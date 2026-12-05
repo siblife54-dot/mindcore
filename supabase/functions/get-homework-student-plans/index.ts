@@ -9,4 +9,5 @@ Deno.serve((request: Request) => handleRequest(request, {
     return createClient(url, key, { auth: { autoRefreshToken: false, persistSession: false } });
   },
   fetchTelegram: fetch,
+  logMembershipFailure: (failure) => console.warn("telegram_plan_membership_failed", failure),
 }));

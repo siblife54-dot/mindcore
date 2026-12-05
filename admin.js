@@ -518,6 +518,7 @@
   var HOMEWORK_QUEUE_ERROR = "Не удалось загрузить работы. Попробуйте ещё раз.";
   var homeworkPlans = { courseId: null, session: null, enabled: false, generation: 0, cache: new Map(), queue: [], active: 0 };
   var HOMEWORK_PLAN_CACHE_MS = 5 * 60 * 1000;
+  var renderedHomeworkPlanContent = new WeakMap();
 
   function configureHomeworkPlans(courseId, enabled) {
     var session = getAdminSessionToken();
@@ -537,34 +538,56 @@
       homeworkPlans.session === getAdminSessionToken();
   }
 
-  function homeworkPlanLabel(result) {
+  function homeworkPlanName(plan) {
+    if (!plan) return "";
+    var label = String(plan.label || plan.code || "").trim();
+    return label === "OZEL" || plan.code === "OZEL" ? "ÖZEL" : label;
+  }
+
+  function homeworkPlanContent(result) {
     if (!result || result.status === "disabled") return "";
-    if (result.complete === false) return "Ошибка проверки";
-    if ((result.status === "detected" || result.status === "ambiguous") && result.complete !== true) return "Ошибка проверки";
-    if (result.status === "detected") {
-      if (result.ambiguous || !Array.isArray(result.plans) || result.plans.length !== 1) return "Ошибка проверки";
-      var plan = result.plans[0] || {};
-      var label = String(plan.label || plan.code || "");
-      return label === "OZEL" || plan.code === "OZEL" ? "ÖZEL" : label || "Ошибка проверки";
+    var t = window.MindCoreI18n.t;
+    if (result.status === "identity_unavailable") return escapeHtml(t("admin.homeworkPlan.identityUnavailable"));
+
+    var plans = Array.isArray(result.plans) ? result.plans.map(homeworkPlanName) : [];
+    var validPlans = plans.length > 0 && plans.every(Boolean);
+    if (result.complete === false && validPlans) {
+      var label = plans.length === 1 ? plans[0] : t("admin.homeworkPlan.ambiguous");
+      var warning = t("admin.homeworkPlan.partial");
+      return escapeHtml(label) +
+        '<button type="button" class="admin-tooltip-trigger admin-homework-plan-warning" data-homework-plan-warning' +
+        ' aria-expanded="false" aria-label="' + escapeAttr(warning) + '" data-tooltip-title="" data-tooltip-content="' +
+        escapeAttr(warning) + '"><span aria-hidden="true">⚠︎</span></button>';
     }
-    return { ambiguous: "Несколько тарифов", no_membership: "Тариф не определён",
-      identity_unavailable: "Telegram не подтверждён", telegram_error: "Ошибка проверки" }[result.status] || "Ошибка проверки";
+
+    if (result.complete === true) {
+      if (result.status === "detected" && !result.ambiguous && validPlans && plans.length === 1) {
+        return escapeHtml(plans[0]);
+      }
+      if (result.status === "ambiguous") return escapeHtml(t("admin.homeworkPlan.ambiguous"));
+      if (result.status === "no_membership") return escapeHtml(t("admin.homeworkPlan.noMembership"));
+    }
+    return escapeHtml(t("admin.homeworkPlan.error"));
   }
 
   function homeworkPlanBadge(student) {
     if (!homeworkPlansEnabled() || !student || !student.product_user_id) return "";
     var entry = homeworkPlans.cache.get(homeworkPlans.courseId + ":" + student.product_user_id);
-    var label = homeworkPlanLabel(entry && entry.result);
+    var content = homeworkPlanContent(entry && entry.result);
     return '<span class="admin-homework-plan-badge" data-homework-plan="' + escapeAttr(student.product_user_id) + '"' +
-      (label ? '' : ' hidden') + '>' + escapeHtml(label) + '</span>';
+      (content ? '' : ' hidden') + '>' + content + '</span>';
   }
 
   function refreshHomeworkPlanBadges() {
     document.querySelectorAll("[data-homework-plan]").forEach(function (node) {
       var entry = homeworkPlansEnabled() && homeworkPlans.cache.get(homeworkPlans.courseId + ":" + node.getAttribute("data-homework-plan"));
-      var label = homeworkPlanLabel(entry && entry.result);
-      node.textContent = label;
-      node.hidden = !label;
+      var content = homeworkPlanContent(entry && entry.result);
+      if (renderedHomeworkPlanContent.get(node) !== content) {
+        if (tooltipState.activeTrigger && node.contains(tooltipState.activeTrigger)) closeTooltip();
+        node.innerHTML = content;
+        renderedHomeworkPlanContent.set(node, content);
+      }
+      node.hidden = !content;
     });
   }
 
@@ -5473,14 +5496,17 @@
     }
 
     var popover = ensureTooltipPopover();
-    var title = trigger.getAttribute("data-tooltip-title") || "Подсказка";
+    var title = trigger.getAttribute("data-tooltip-title");
     var content = trigger.getAttribute("data-tooltip-content") || "";
     var hasKinescopeHelp = trigger.getAttribute("data-tooltip-kinescope-help") === "true";
 
     var titleNode = popover.querySelector(".admin-tooltip-popover__title");
     var bodyNode = popover.querySelector(".admin-tooltip-popover__body");
     var kinescopeLinkNode = popover.querySelector(".admin-tooltip-popover__kinescope-link");
-    if (titleNode) titleNode.textContent = title;
+    if (titleNode) {
+      titleNode.textContent = title === null ? "Подсказка" : title;
+      titleNode.hidden = title === "";
+    }
     if (bodyNode) bodyNode.textContent = content;
     if (kinescopeLinkNode) kinescopeLinkNode.hidden = !hasKinescopeHelp;
 

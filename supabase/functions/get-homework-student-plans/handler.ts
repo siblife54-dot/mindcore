@@ -9,7 +9,23 @@ const corsHeaders = {
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 type Plan = { code: string; label: string; chat_id: string };
-type Dependencies = { createSupabase: () => SupabaseClient; fetchTelegram: typeof fetch };
+type MembershipFailure = {
+  course_id: string;
+  product_user_id: string;
+  plan_code: string;
+  bot_id: string | null;
+  chat_id: string;
+  telegram_http_status: number | null;
+  telegram_error_code: number | null;
+  description: string;
+  error_type: "timeout" | "network_error" | "telegram_api_error" | "missing_binding" | "unexpected_response";
+};
+type MembershipContext = Pick<MembershipFailure, "course_id" | "product_user_id" | "plan_code" | "chat_id">;
+type Dependencies = {
+  createSupabase: () => SupabaseClient;
+  fetchTelegram: typeof fetch;
+  logMembershipFailure: (failure: MembershipFailure) => void;
+};
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -34,25 +50,83 @@ function parsePlans(value: unknown): Plan[] | null {
   return plans;
 }
 
-// The transport always targets Telegram; neither URLs nor tokens come from the caller.
-async function membership(fetchTelegram: typeof fetch, token: string, chatId: string, userId: string) {
-  try {
-    const response = await fetchTelegram(`https://api.telegram.org/bot${token}/getChatMember`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, user_id: userId }),
-      signal: AbortSignal.timeout(5000),
-    });
-    const payload = await response.json();
-    if (!response.ok || payload?.ok !== true || !payload.result) return "error";
-    const { status, is_member: isMember } = payload.result;
-    if (["creator", "administrator", "member"].includes(status)) return "member";
-    if (status === "restricted" && typeof isMember === "boolean") return isMember ? "member" : "absent";
-    if (status === "left" || status === "kicked") return "absent";
-    return "error";
-  } catch {
-    // Telegram errors can contain the request URL (and token). Never echo or log them.
-    return "error";
+// Log only descriptions from this allowlist. Telegram may echo input in other errors.
+const TELEGRAM_ERROR_DESCRIPTIONS = new Map([
+  ["user not found", "User not found"],
+  ["participant_id_invalid", "PARTICIPANT_ID_INVALID"],
+  ["user_id_invalid", "USER_ID_INVALID"],
+  ["chat not found", "Chat not found"],
+  ["chat_admin_required", "CHAT_ADMIN_REQUIRED"],
+  ["member list is inaccessible", "Member list is inaccessible"],
+  ["bot is not a member of the channel chat", "Bot is not a member of the channel"],
+  ["bot was kicked from the channel chat", "Bot was removed from the channel"],
+  ["unauthorized", "Telegram rejected the bot credentials"],
+]);
+
+function telegramErrorDescription(description: unknown, errorCode: number | null, httpStatus: number) {
+  if (errorCode === 429 || httpStatus === 429) return "Telegram rate limit";
+  if (typeof description === "string") {
+    const reason = description.trim().toLowerCase().replace(/^(bad request|forbidden|unauthorized):\s*/, "");
+    const known = TELEGRAM_ERROR_DESCRIPTIONS.get(reason);
+    if (known) return known;
   }
+  return "Telegram rejected getChatMember";
+}
+
+async function membership(deps: Dependencies, token: string | null, context: MembershipContext, userId: string) {
+  let httpStatus: number | null = null;
+  const botId = token?.match(/^([1-9]\d{0,19}):/)?.[1] ?? null;
+  const fail = (errorType: MembershipFailure["error_type"], description: string, errorCode: number | null = null) => {
+    deps.logMembershipFailure({
+      ...context,
+      bot_id: botId,
+      telegram_http_status: httpStatus,
+      telegram_error_code: errorCode,
+      description,
+      error_type: errorType,
+    });
+    return "error" as const;
+  };
+  if (!token) return fail("missing_binding", "No active bot mapped to this channel");
+
+  const signal = AbortSignal.timeout(5000);
+  let response: Response;
+  try {
+    response = await deps.fetchTelegram(`https://api.telegram.org/bot${token}/getChatMember`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: context.chat_id, user_id: userId }),
+      signal,
+    });
+  } catch {
+    return signal.aborted ? fail("timeout", "Telegram request timed out") : fail("network_error", "Telegram request failed");
+  }
+  httpStatus = response.status;
+
+  let payload: {
+    ok?: unknown;
+    description?: unknown;
+    error_code?: unknown;
+    result?: { status?: string; is_member?: unknown };
+  } | null;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    if (signal.aborted) return fail("timeout", "Telegram response timed out");
+    if (!(error instanceof SyntaxError)) return fail("network_error", "Telegram response could not be read");
+    if (!response.ok) return fail("telegram_api_error", telegramErrorDescription(null, null, httpStatus));
+    return fail("unexpected_response", "Telegram response is not valid JSON");
+  }
+  if (!response.ok || payload?.ok === false) {
+    const code = payload?.error_code;
+    const errorCode = typeof code === "number" && Number.isSafeInteger(code) ? code : null;
+    return fail("telegram_api_error", telegramErrorDescription(payload?.description, errorCode, httpStatus), errorCode);
+  }
+  if (payload?.ok !== true || !payload.result) return fail("unexpected_response", "Telegram response has no membership result");
+  const { status, is_member: isMember } = payload.result;
+  if (status === "creator" || status === "administrator" || status === "member") return "member";
+  if (status === "restricted" && typeof isMember === "boolean") return isMember ? "member" : "absent";
+  if (status === "left" || status === "kicked") return "absent";
+  return fail("unexpected_response", "Telegram returned an unknown or incomplete membership status");
 }
 
 export async function handleRequest(request: Request, deps: Dependencies): Promise<Response> {
@@ -99,10 +173,10 @@ export async function handleRequest(request: Request, deps: Dependencies): Promi
     const channels = parsePlans(integration.data?.telegram_plan_channels);
     if (!channels) return json({ ok: false, error: { code: "configuration_error" } }, 409);
     const credentials = await loadCourseTelegramCredentials(supabase, courseId);
-    const checks = await Promise.all(channels.map((plan) => {
-      const token = getTelegramChannelToken(credentials, plan.chat_id);
-      return token ? membership(deps.fetchTelegram, token, plan.chat_id, userId) : "error";
-    }));
+    const checks = await Promise.all(channels.map((plan) =>
+      membership(deps, getTelegramChannelToken(credentials, plan.chat_id), {
+        ...base, plan_code: plan.code, chat_id: plan.chat_id,
+      }, userId)));
     const plans = channels.filter((_, index) => checks[index] === "member")
       .map(({ code, label }) => ({ code, label }));
     const complete = !checks.includes("error");
