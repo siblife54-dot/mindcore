@@ -36,6 +36,7 @@
     studentsLoaded: false,
     studentsSearch: "",
     studentsStatusFilter: "all",
+    studentsPage: 1,
     selectedStudentKey: null,
     studentAccessDrafts: {},
     studentFormAnswers: {},
@@ -356,8 +357,14 @@
       panel.hidden = panel.getAttribute("data-students-panel") !== nextTab;
     });
 
-    if (nextTab === "list" && state.activeAdminTab === "students" && !state.studentsLoading && !state.studentsLoaded) {
-      void loadCourseStudents(getActiveCourseId()).catch(function () {});
+    if (state.activeAdminTab === "students") {
+      if (nextTab !== "list") {
+        retainQueuedHomeworkPlans();
+      } else if (!state.studentsLoading && !state.studentsLoaded) {
+        void loadCourseStudents(getActiveCourseId()).catch(function () {});
+      } else {
+        renderStudentsSection();
+      }
     }
 
     try {
@@ -368,6 +375,7 @@
   function setActiveAdminTab(tabId) {
     var nextTab = (tabId === "lesson_settings" || tabId === "content" || tabId === "students" || tabId === "sales" || tabId === "homework" || tabId === "connections") ? tabId : "appearance";
     var nextSection = getAdminSectionForTab(nextTab);
+    if (state.activeAdminTab !== nextTab) retainQueuedHomeworkPlans();
     state.activeAdminSection = nextSection;
     state.activeAdminTab = nextTab;
 
@@ -518,6 +526,7 @@
   var HOMEWORK_QUEUE_ERROR = "Не удалось загрузить работы. Попробуйте ещё раз.";
   var homeworkPlans = { courseId: null, session: null, enabled: false, generation: 0, cache: new Map(), queue: [], active: 0 };
   var HOMEWORK_PLAN_CACHE_MS = 5 * 60 * 1000;
+  var STUDENTS_PAGE_SIZE = 25;
   var renderedHomeworkPlanContent = new WeakMap();
 
   function configureHomeworkPlans(courseId, enabled) {
@@ -534,7 +543,7 @@
   }
 
   function homeworkPlansEnabled() {
-    return homeworkPlans.enabled && homeworkPlans.courseId === getActiveCourseId() &&
+    return homeworkPlans.enabled && Boolean(homeworkPlans.session) && homeworkPlans.courseId === getActiveCourseId() &&
       homeworkPlans.session === getAdminSessionToken();
   }
 
@@ -604,6 +613,21 @@
       homeworkPlans.queue.push(entry);
     });
     drainHomeworkPlans();
+  }
+
+  function retainQueuedHomeworkPlans(visible) {
+    homeworkPlans.queue = homeworkPlans.queue.filter(function (entry) {
+      if (visible && visible.has(entry.studentId)) return true;
+      homeworkPlans.cache.delete(entry.key);
+      return false;
+    });
+  }
+
+  function queueStudentPagePlans(students) {
+    if (!homeworkPlansEnabled()) return;
+    var visible = new Set(students.map(function (student) { return student.productUser && student.productUser.id; }));
+    retainQueuedHomeworkPlans(visible);
+    queueHomeworkPlans(Array.from(visible, function (id) { return { product_user_id: id }; }));
   }
 
   function drainHomeworkPlans() {
@@ -749,7 +773,11 @@
   async function loadHomeworkReviewQueue(options) {
     var courseId = getActiveCourseId();
     if (!courseId || !getAdminSessionToken()) return;
-    if (!(options && options.refresh) && state.homeworkQueueCourseId === courseId && !state.homeworkQueueError) { queueHomeworkPlans(state.homeworkSubmissions.map(function (item) { return item.student; })); renderHomeworkReviewQueue(); return; }
+    if (!(options && options.refresh) && state.homeworkQueueCourseId === courseId && !state.homeworkQueueError) {
+      if (state.activeAdminTab === "homework") queueHomeworkPlans(state.homeworkSubmissions.map(function (item) { return item.student; }));
+      renderHomeworkReviewQueue();
+      return;
+    }
     var sequence = ++state.homeworkQueueSequence;
     state.homeworkQueueLoading = true; state.homeworkQueueError = null; renderHomeworkReviewQueue();
     try {
@@ -760,7 +788,7 @@
       if (!response.ok || !result || result.ok !== true || !Array.isArray(result.submissions)) throw new Error(HOMEWORK_QUEUE_ERROR);
       if (sequence !== state.homeworkQueueSequence || courseId !== getActiveCourseId()) return;
       state.homeworkSubmissions = result.submissions; state.homeworkQueueCourseId = courseId;
-      queueHomeworkPlans(result.submissions.map(function (item) { return item.student; }));
+      if (state.activeAdminTab === "homework") queueHomeworkPlans(result.submissions.map(function (item) { return item.student; }));
     } catch (error) { if (sequence === state.homeworkQueueSequence) state.homeworkQueueError = HOMEWORK_QUEUE_ERROR; }
     finally { if (sequence === state.homeworkQueueSequence) { state.homeworkQueueLoading = false; renderHomeworkReviewQueue(); } }
   }
@@ -1288,6 +1316,7 @@
     state.studentsLoading = true;
     state.studentsError = null;
     state.studentsLoaded = false;
+    state.studentsPage = 1;
     state.studentAccessDrafts = {};
     renderStudentsSection();
 
@@ -1495,7 +1524,10 @@
       '<button class="admin-student-details-close" type="button" data-student-details-close aria-label="Закрыть карточку">×</button>',
       '<header class="admin-student-details-header">',
       '<div class="admin-student-details-avatar">' + (avatarUrl ? '<img src="' + escapeAttr(avatarUrl) + '" alt="">' : escapeHtml(initials)) + '</div>',
-      '<div class="admin-student-details-title"><span>' + escapeHtml(platform) + '</span><h3>' + escapeHtml(name) + '</h3><p>' + escapeHtml(username) + '</p><span class="admin-student-status admin-student-status--' + escapeAttr(getStudentAccessState(student)) + '">● ' + escapeHtml(getStudentStatusLabel(student)) + '</span></div>',
+      '<div class="admin-student-details-title"><span>' + escapeHtml(platform) + '</span><h3>' + escapeHtml(name) + '</h3><p>' + escapeHtml(username) + '</p>',
+      '<div class="admin-student-details-badges"><span class="admin-student-status admin-student-status--' + escapeAttr(getStudentAccessState(student)) + '">● ' + escapeHtml(getStudentStatusLabel(student)) + '</span>',
+      homeworkPlanBadge({ product_user_id: productUser.id }),
+      '</div></div>',
       '</header>',
       '<dl class="admin-student-details-dates">',
       '<div><dt>Первый вход</dt><dd>' + escapeHtml(formatStudentDetailDate(productUser.created_at)) + '</dd></div>',
@@ -1619,6 +1651,13 @@
     if (!existing || (!existing.loading && !existing.loaded)) void loadStudentFormAnswers(student);
   }
 
+  function syncStudentDetailsColumnSpan() {
+    var cell = document.querySelector("#studentsTable .admin-student-details-row > td");
+    if (cell && homeworkPlansEnabled()) {
+      cell.colSpan = window.matchMedia("(max-width: 640px)").matches ? 3 : 8;
+    }
+  }
+
   function renderStudentsSection() {
     renderStudentsMetrics(state.students || []);
     var stateNode = document.getElementById("studentsState");
@@ -1626,7 +1665,20 @@
     var tbody = document.getElementById("studentsTableBody");
     if (!stateNode || !tableWrap || !tbody) return;
 
+    var showPlans = homeworkPlansEnabled();
+    var table = document.getElementById("studentsTable");
+    var planColumn = document.getElementById("studentsPlanColumn");
+    if (table) table.classList.toggle("admin-students-table--with-plans", showPlans);
+    if (planColumn) {
+      planColumn.hidden = !showPlans;
+      if (showPlans) planColumn.textContent = window.MindCoreI18n.t("admin.students.plan");
+    }
+    var activeList = state.activeAdminTab === "students" && state.activeStudentsTab === "list";
+    var pagination = document.getElementById("studentsPagination");
+    if (pagination) pagination.hidden = true;
+
     if (state.studentsLoading) {
+      if (activeList) queueStudentPagePlans([]);
       stateNode.textContent = "Загружаем учеников...";
       stateNode.hidden = false;
       tableWrap.hidden = true;
@@ -1636,6 +1688,7 @@
     }
 
     if (state.studentsError) {
+      if (activeList) queueStudentPagePlans([]);
       stateNode.textContent = state.studentsError;
       stateNode.hidden = false;
       tableWrap.hidden = true;
@@ -1646,6 +1699,7 @@
 
     var filteredStudents = filterStudents(state.students || []);
     if (!filteredStudents.length) {
+      if (activeList) queueStudentPagePlans([]);
       stateNode.textContent = state.students.length ? "По выбранным условиям ученики не найдены." : "Пока нет учеников. Они появятся здесь после первого входа в WebApp.";
       stateNode.hidden = false;
       tableWrap.hidden = true;
@@ -1656,9 +1710,25 @@
 
     stateNode.hidden = true;
     tableWrap.hidden = false;
-    if (!filteredStudents.some(function (student) { return getStudentKey(student) === state.selectedStudentKey; })) state.selectedStudentKey = null;
+    var pageCount = Math.ceil(filteredStudents.length / STUDENTS_PAGE_SIZE);
+    state.studentsPage = Math.max(1, Math.min(state.studentsPage, pageCount));
+    var start = (state.studentsPage - 1) * STUDENTS_PAGE_SIZE;
+    var visibleStudents = filteredStudents.slice(start, start + STUDENTS_PAGE_SIZE);
+    if (pagination && pageCount > 1) {
+      pagination.hidden = false;
+      var t = window.MindCoreI18n.t;
+      pagination.setAttribute("aria-label", t("admin.students.pagination"));
+      document.getElementById("studentsPageLabel").textContent = t("admin.students.page", { page: state.studentsPage, total: pageCount });
+      var previous = document.getElementById("studentsPagePrevious");
+      var next = document.getElementById("studentsPageNext");
+      previous.textContent = t("common.back");
+      next.textContent = t("admin.students.nextPage");
+      previous.disabled = state.studentsPage === 1;
+      next.disabled = state.studentsPage === pageCount;
+    }
+    if (!visibleStudents.some(function (student) { return getStudentKey(student) === state.selectedStudentKey; })) state.selectedStudentKey = null;
     ensureSelectedStudentFormsLoaded();
-    tbody.innerHTML = filteredStudents.map(function (student) {
+    tbody.innerHTML = visibleStudents.map(function (student) {
       var productUser = student.productUser || {};
       var webappUser = student.webappUser || {};
       var name = getStudentDisplayName(student);
@@ -1669,17 +1739,21 @@
       var detailsId = 'student-details-' + studentKey.replace(/[^a-zA-Z0-9_-]/g, '-');
       return [
         '<tr class="admin-students-row' + (isSelected ? ' is-selected' : '') + '" data-student-key="' + escapeAttr(studentKey) + '" tabindex="0" aria-expanded="' + (isSelected ? 'true' : 'false') + '"' + (isSelected ? ' aria-controls="' + escapeAttr(detailsId) + '"' : '') + '>',
-        '<td><span class="admin-student-row-title"><span class="admin-student-row-chevron" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><path d="M6 4l4 4-4 4" /></svg></span><strong>' + escapeHtml(name) + '</strong></span></td>',
-        '<td>' + escapeHtml(webappUser.platform || "—") + '</td>',
-        '<td>' + escapeHtml(username) + '</td>',
+        '<td><span class="admin-student-row-title"><span class="admin-student-row-chevron" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><path d="M6 4l4 4-4 4" /></svg></span><strong>' + escapeHtml(name) + '</strong></span>' +
+          (showPlans && username !== "—" ? '<span class="admin-student-row-mobile-username">' + escapeHtml(username) + '</span>' : '') + '</td>',
+        '<td class="admin-students-secondary-column">' + escapeHtml(webappUser.platform || "—") + '</td>',
+        '<td class="admin-students-username-column">' + escapeHtml(username) + '</td>',
+        showPlans ? '<td class="admin-students-plan-cell">' + homeworkPlanBadge({ product_user_id: productUser.id }) + '</td>' : '',
         '<td><span class="admin-student-status admin-student-status--' + escapeAttr(getStudentAccessState(student)) + '">' + escapeHtml(getStudentStatusLabel(student)) + '</span></td>',
-        '<td>' + escapeHtml(formatStudentDate(productUser.access_started_at)) + '</td>',
-        '<td>' + escapeHtml(formatStudentDate(productUser.access_expires_at)) + '</td>',
-        '<td>' + escapeHtml(formatStudentDate(lastSeen)) + '</td>',
+        '<td class="admin-students-secondary-column">' + escapeHtml(formatStudentDate(productUser.access_started_at)) + '</td>',
+        '<td class="admin-students-secondary-column">' + escapeHtml(formatStudentDate(productUser.access_expires_at)) + '</td>',
+        '<td class="admin-students-secondary-column">' + escapeHtml(formatStudentDate(lastSeen)) + '</td>',
         '</tr>',
-        isSelected ? '<tr id="' + escapeAttr(detailsId) + '" class="admin-student-details-row"><td colspan="7"><div class="admin-student-details-accordion">' + StudentDetailsCard(student) + '</div></td></tr>' : ''
+        isSelected ? '<tr id="' + escapeAttr(detailsId) + '" class="admin-student-details-row"><td colspan="' + (showPlans ? 8 : 7) + '"><div class="admin-student-details-accordion">' + StudentDetailsCard(student) + '</div></td></tr>' : ''
       ].join("");
     }).join("");
+    syncStudentDetailsColumnSpan();
+    if (activeList) queueStudentPagePlans(visibleStudents);
   }
 
   function renderConnectionScreen() {
@@ -5751,6 +5825,7 @@
     if (studentsSearchInput) {
       studentsSearchInput.addEventListener("input", function () {
         state.studentsSearch = studentsSearchInput.value || "";
+        state.studentsPage = 1;
         renderStudentsSection();
       });
     }
@@ -5759,13 +5834,24 @@
     if (studentsStatusFilter) {
       studentsStatusFilter.addEventListener("change", function () {
         state.studentsStatusFilter = studentsStatusFilter.value || "all";
+        state.studentsPage = 1;
         renderStudentsSection();
       });
     }
 
+    window.addEventListener("resize", syncStudentDetailsColumnSpan);
+    var studentsPagination = document.getElementById("studentsPagination");
+    if (studentsPagination) studentsPagination.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-students-page-step]");
+      if (!button || button.disabled) return;
+      state.studentsPage += Number(button.getAttribute("data-students-page-step"));
+      renderStudentsSection();
+    });
+
     var studentsTableBody = document.getElementById("studentsTableBody");
     if (studentsTableBody) {
       studentsTableBody.addEventListener("click", function (event) {
+        if (event.target.closest("[data-homework-plan-warning]")) return;
         var accessControl = event.target.closest("[data-student-access-control]");
         if (accessControl) {
           var accessStudentKey = accessControl.getAttribute("data-student-key");
@@ -5803,6 +5889,7 @@
       });
       studentsTableBody.addEventListener("keydown", function (event) {
         if (event.key !== "Enter" && event.key !== " ") return;
+        if (event.target.closest("[data-homework-plan-warning]")) return;
         var row = event.target.closest("[data-student-key]");
         if (!row) return;
         event.preventDefault();

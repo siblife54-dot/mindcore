@@ -321,21 +321,27 @@
                 <div class="admin-students-list-pane">
                   <div id="studentsState" class="admin-students-state" hidden></div>
                   <div class="admin-students-table-wrap">
-                    <table class="admin-students-table">
+                    <table id="studentsTable" class="admin-students-table">
                       <thead>
                         <tr>
                           <th>Имя</th>
-                          <th>Платформа</th>
-                          <th>Username</th>
+                          <th class="admin-students-secondary-column">Платформа</th>
+                          <th class="admin-students-username-column">Username</th>
+                          <th id="studentsPlanColumn" scope="col" hidden></th>
                           <th>Статус</th>
-                          <th>Доступ с</th>
-                          <th>Доступ до</th>
-                          <th>Последний вход</th>
+                          <th class="admin-students-secondary-column">Доступ с</th>
+                          <th class="admin-students-secondary-column">Доступ до</th>
+                          <th class="admin-students-secondary-column">Последний вход</th>
                         </tr>
                       </thead>
                       <tbody id="studentsTableBody"></tbody>
                     </table>
                   </div>
+                  <nav id="studentsPagination" class="admin-students-pagination" hidden>
+                    <button id="studentsPagePrevious" class="admin-btn-ghost" type="button" data-students-page-step="-1"></button>
+                    <span id="studentsPageLabel" aria-live="polite"></span>
+                    <button id="studentsPageNext" class="admin-btn-ghost" type="button" data-students-page-step="1"></button>
+                  </nav>
                 </div>
               </div>
             </section>

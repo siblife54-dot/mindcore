@@ -7,7 +7,8 @@ const source = fs.readFileSync(path.join(__dirname, "..", "admin.js"), "utf8");
 const exposed = source.replace("  init();\n})();", `  globalThis.ui = {
   state, homeworkPlans, configureHomeworkPlans, homeworkPlanBadge, queueHomeworkPlans,
   renderHomeworkReviewQueue, renderHomeworkReviewDetail, loadHomeworkReviewQueue,
-  loadHomeworkReviewDetail, fetchCourseAccessSettings, clearAdminSession
+  loadHomeworkReviewDetail, fetchCourseAccessSettings, clearAdminSession,
+  setActiveAdminTab, renderStudentsSection, setStudentAccessDraft, saveStudentAccess
 };\n})();`);
 assert.notEqual(exposed, source);
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -15,14 +16,32 @@ let count = 0;
 
 function fixture() {
   let now = 1000, enabled = true;
-  const calls = [], timers = new Map(), badges = [];
-  const nodes = Object.fromEntries(["homeworkReviewState", "homeworkReviewQueue", "homeworkReviewDetail", "homeworkPendingBadge"]
-    .map((id) => [id, { innerHTML: "", textContent: "", hidden: true, setAttribute() {} }]));
+  const calls = [], timers = new Map(), badges = [], accessWrites = [];
+  const nodes = Object.fromEntries([
+    "homeworkReviewState", "homeworkReviewQueue", "homeworkReviewDetail", "homeworkPendingBadge",
+    "studentsState", "studentsTableBody", "studentsTable", "studentsPlanColumn", "studentsPagination",
+    "studentsPageLabel", "studentsPagePrevious", "studentsPageNext",
+  ]
+    .map((id) => [id, { innerHTML: "", textContent: "", hidden: true, setAttribute() {}, classList: { toggle() {} } } ]));
   const storage = new Map([["mindcore_admin_session_token", "admin-session"]]);
   const window = {
     location: { search: "?course=course-a" }, APP_CONFIG: { supabaseUrl: "https://backend.test", supabaseAnonKey: "public-key" },
     localStorage: { getItem: (key) => storage.get(key), removeItem: (key) => storage.delete(key) },
     getSupabaseClient: () => ({ from(table) {
+      if (table === "product_users") {
+        let changes;
+        const filters = {};
+        const query = {
+          update(payload) { changes = payload; return query; },
+          eq(key, value) { filters[key] = value; return query; },
+          select() { return query; },
+          async maybeSingle() {
+            accessWrites.push({ filters, changes });
+            return { data: { id: filters.id, course_id: filters.course_id, ...changes }, error: null };
+          },
+        };
+        return query;
+      }
       assert.equal(table, "course_settings");
       const query = { select(fields) { assert(fields.includes("telegram_plan_detection_enabled")); return query; },
         eq() { return query; }, async maybeSingle() { return { data: { telegram_plan_detection_enabled: enabled }, error: null }; } };
@@ -46,6 +65,7 @@ function fixture() {
   };
   const context = vm.createContext({ window, document: {
     getElementById: (id) => nodes[id] || null,
+    querySelector: (selector) => selector === ".admin-students-table-wrap" ? nodes.studentsTable : null,
     querySelectorAll: (selector) => selector === "[data-homework-plan]" ? badges : [],
   }, URLSearchParams, AbortController, console, Intl,
   Date: class extends Date { static now() { return now; } },
@@ -55,7 +75,8 @@ function fixture() {
   }
   window.MindCoreI18n = context.MindCoreI18n;
   vm.runInContext(exposed, context);
-  return { ui: context.ui, nodes, calls, badges, timers, window,
+  context.ui.state.activeAdminTab = "homework";
+  return { ui: context.ui, nodes, calls, badges, timers, window, accessWrites,
     setEnabled(value) { enabled = value; }, respond(fn) { respond = fn; }, advance(ms) { now += ms; },
     async idle() { for (let i = 0; i < 30 && (context.ui.homeworkPlans.active || context.ui.homeworkPlans.queue.length); i++) await tick();
       assert.equal(context.ui.homeworkPlans.active, 0); assert.equal(timers.size, 0); },
@@ -63,6 +84,25 @@ function fixture() {
 }
 
 function submission(id) { return { submission_id: "work-" + id, student: { product_user_id: id, display_name: "Ada" }, latest_attempt: {} }; }
+
+function student(id, status = "active") {
+  return {
+    productUser: { id, course_id: "course-a", status, user_display_name: "Ученик " + id },
+    webappUser: { username: id, platform: "telegram" },
+  };
+}
+
+function showStudents(f, students, selected = null) {
+  f.ui.state.students = students;
+  f.ui.state.studentsLoaded = true;
+  f.ui.state.selectedStudentKey = selected;
+  for (const item of students) f.ui.state.studentFormAnswers[item.productUser.id] = { loaded: true, forms: [] };
+  f.ui.setActiveAdminTab("students");
+}
+
+function planCalls(f) {
+  return f.calls.filter(call => call.url.endsWith("student-plans"));
+}
 
 (async () => {
   // Exercise the existing settings read, list/detail loaders and actual renderers.
@@ -78,14 +118,23 @@ function submission(id) { return { submission_id: "work-" + id, student: { produ
     assert(f.nodes.homeworkReviewDetail.innerHTML.includes(">" + label + "</span>"));
     assert.equal(f.calls.filter((call) => call.url.endsWith("student-plans")).length, 1, "List duplicates and detail share one lookup");
     for (let i = 0; i < 4; i++) { f.ui.renderHomeworkReviewQueue(); f.ui.renderHomeworkReviewDetail(); }
-    assert.equal(f.calls.filter((call) => call.url.endsWith("student-plans")).length, 1, "Renders never issue requests"); count++;
+    assert.equal(planCalls(f).length, 1, "Renders never issue requests");
+    showStudents(f, [student("same")], "same");
+    assert.equal(f.nodes.studentsTableBody.innerHTML.split(">" + label + "</span>").length - 1, 2);
+    assert.equal(planCalls(f).length, 1, "Students reuses the Homework result");
+    count++;
   }
   for (const flag of [false, undefined, "true"]) {
     const f = fixture(); f.setEnabled(flag); await f.ui.fetchCourseAccessSettings();
     await f.ui.loadHomeworkReviewQueue();
     assert.equal(f.ui.homeworkPlanBadge({ product_user_id: "same" }), "");
     assert(!f.nodes.homeworkReviewQueue.innerHTML.includes("data-homework-plan"));
-    assert.equal(f.calls.filter((call) => call.url.endsWith("student-plans")).length, 0); count++;
+    showStudents(f, [student("same")], "same");
+    assert.equal(f.nodes.studentsPlanColumn.hidden, true);
+    assert(!f.nodes.studentsTableBody.innerHTML.includes("data-homework-plan"));
+    assert(f.nodes.studentsTableBody.innerHTML.includes('colspan="7"'));
+    assert.equal(planCalls(f).length, 0);
+    count++;
   }
   const warningText = "Членство в указанном тарифе подтверждено. Проверка остальных тарифов не завершена";
   const temel = { code: "TEMEL", label: "TEMEL" };
@@ -116,8 +165,112 @@ function submission(id) { return { submission_id: "work-" + id, student: { produ
       assert.equal(markup.includes(warningText), warned);
       if (warned) assert(markup.includes('aria-expanded="false" aria-label="' + warningText + '"'));
     }
+    showStudents(f, [student("same")], "same");
+    assert.equal(f.nodes.studentsPlanColumn.hidden, false);
+    assert.equal(f.nodes.studentsPlanColumn.textContent, "Тариф");
+    const studentsMarkup = f.nodes.studentsTableBody.innerHTML;
+    assert(studentsMarkup.includes('colspan="8"'));
+    assert(studentsMarkup.indexOf("@same") < studentsMarkup.indexOf("admin-students-plan-cell"));
+    assert(studentsMarkup.indexOf("admin-students-plan-cell") < studentsMarkup.indexOf("admin-student-status"));
+    assert.equal(studentsMarkup.split('data-homework-plan="same"').length - 1, 2);
+    assert.equal(studentsMarkup.split("data-homework-plan-warning").length - 1, warned ? 2 : 0);
+    assert.equal(studentsMarkup.split(label ? ">" + label : 'data-homework-plan="same" hidden').length - 1, 2);
+    assert.equal(planCalls(f).length, 1);
     count++;
   }
+
+  const paged = fixture(), pageRequests = [];
+  paged.ui.configureHomeworkPlans("course-a", true);
+  paged.respond(body => new Promise(resolve => pageRequests.push(() =>
+    resolve({ ok: true, ...body, status: "detected", complete: true, plans: [{ code: "Custom" }] }))));
+  showStudents(paged, Array.from({ length: 28 }, (_, index) => student("id-" + index, index === 27 ? "blocked" : "active")));
+  assert.equal(paged.nodes.studentsPageLabel.textContent, "Страница 1 из 2");
+  assert.equal(paged.nodes.studentsPagePrevious.disabled, true);
+  assert.equal(paged.nodes.studentsPageNext.disabled, false);
+  assert.equal((paged.nodes.studentsTableBody.innerHTML.match(/class="admin-students-row/g) || []).length, 25);
+  assert.deepEqual(planCalls(paged).map(call => call.body.product_user_id), ["id-0", "id-1", "id-2"]);
+  paged.ui.state.studentsPage = 2;
+  paged.ui.renderStudentsSection();
+  assert.equal(paged.nodes.studentsPageLabel.textContent, "Страница 2 из 2");
+  assert.equal(paged.nodes.studentsPageNext.disabled, true);
+  assert(!paged.nodes.studentsTableBody.innerHTML.includes("@id-24"));
+  assert.deepEqual(Array.from(paged.ui.homeworkPlans.queue, entry => entry.studentId), ["id-25", "id-26", "id-27"]);
+  paged.ui.state.studentsSearch = "id-27";
+  paged.ui.state.studentsStatusFilter = "blocked";
+  paged.ui.renderStudentsSection();
+  assert.equal(paged.ui.state.studentsPage, 1);
+  assert.equal(paged.nodes.studentsPagination.hidden, true);
+  assert.deepEqual(Array.from(paged.ui.homeworkPlans.queue, entry => entry.studentId), ["id-27"]);
+  pageRequests.splice(0).forEach(finish => finish()); await tick();
+  assert.deepEqual(planCalls(paged).map(call => call.body.product_user_id), ["id-0", "id-1", "id-2", "id-27"]);
+  pageRequests.splice(0).forEach(finish => finish()); await paged.idle();
+  paged.ui.state.studentsStatusFilter = "active";
+  paged.ui.renderStudentsSection();
+  assert.equal(paged.nodes.studentsTableBody.innerHTML, "");
+  assert.equal(paged.nodes.studentsPagination.hidden, true);
+  assert.equal(paged.nodes.studentsState.hidden, false);
+  count++;
+
+  const shared = fixture();
+  shared.ui.configureHomeworkPlans("course-a", true);
+  let resolveShared;
+  shared.respond(body => new Promise(resolve => {
+    resolveShared = () => resolve({ ok: true, ...body, status: "detected", complete: true, plans: [{ code: "Custom" }] });
+  }));
+  showStudents(shared, [student("same")], "same");
+  assert.equal(planCalls(shared).length, 1);
+  assert(shared.nodes.studentsTableBody.innerHTML.includes("Ученик same"), "The list renders before Telegram responds");
+  shared.ui.setActiveAdminTab("homework"); await tick();
+  assert.equal(planCalls(shared).length, 1, "An in-flight student lookup is shared with Homework");
+  resolveShared(); await shared.idle();
+  shared.ui.setActiveAdminTab("students");
+  assert.equal(planCalls(shared).length, 1, "Returning to students reuses the completed response");
+  assert.equal(shared.nodes.studentsTableBody.innerHTML.split(">Custom</span>").length - 1, 2);
+  count++;
+
+  const draft = fixture();
+  draft.ui.configureHomeworkPlans("course-a", true);
+  let resolveDraft;
+  draft.respond(body => new Promise(resolve => {
+    resolveDraft = () => resolve({ ok: true, ...body, status: "detected", complete: true, plans: [{ code: "Custom" }] });
+  }));
+  showStudents(draft, [student("same")], "same");
+  draft.ui.setStudentAccessDraft("same", { isOpen: false, date: "2099-01-03" });
+  draft.ui.renderStudentsSection();
+  const before = draft.nodes.studentsTableBody.innerHTML;
+  const badges = [1, 2].map(() => ({ innerHTML: "", hidden: true, getAttribute: () => "same" }));
+  draft.badges.push(...badges);
+  resolveDraft(); await draft.idle();
+  assert(badges.every(badge => badge.innerHTML === "Custom" && !badge.hidden));
+  assert.equal(draft.nodes.studentsTableBody.innerHTML, before, "A lookup must not rerender profile inputs");
+  assert.equal(draft.ui.state.studentAccessDrafts.same.date, "2099-01-03");
+  await draft.ui.saveStudentAccess("same");
+  assert.deepEqual(draft.accessWrites[0].filters, { id: "same", course_id: "course-a" });
+  assert.equal(draft.accessWrites[0].changes.status, "blocked");
+  assert(draft.accessWrites[0].changes.access_expires_at.includes("2099-01-03"));
+  assert(draft.nodes.studentsTableBody.innerHTML.includes("Изменения сохранены"));
+  assert.equal(planCalls(draft).length, 1);
+  count++;
+
+  const background = fixture();
+  background.ui.configureHomeworkPlans("course-a", true);
+  background.ui.state.activeAdminTab = "students";
+  await background.ui.loadHomeworkReviewQueue();
+  assert.equal(planCalls(background).length, 0, "A background refresh of homework counts does not check tariffs");
+  count++;
+
+  const signedOut = fixture(), oldSession = [];
+  signedOut.ui.configureHomeworkPlans("course-a", true);
+  signedOut.respond(body => new Promise(resolve => oldSession.push(() =>
+    resolve({ ok: true, ...body, status: "detected", complete: true, plans: [{ code: "Custom" }] }))));
+  showStudents(signedOut, ["one", "two", "three", "four"].map(id => student(id)));
+  signedOut.ui.clearAdminSession();
+  oldSession.splice(0).forEach(finish => finish()); await signedOut.idle();
+  assert.equal(signedOut.ui.homeworkPlans.cache.size, 0);
+  assert.equal(planCalls(signedOut).length, 3, "Signing out must discard pending checks in the shared queue");
+  assert.equal(signedOut.ui.homeworkPlanBadge({ product_user_id: "one" }), "");
+  count++;
+
   // Bounded concurrency; queued work is cancelled on course switch, stale responses ignored.
   const f = fixture(), pending = [];
   f.ui.configureHomeworkPlans("course-a", true);
