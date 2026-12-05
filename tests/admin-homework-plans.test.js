@@ -50,6 +50,10 @@ function fixture() {
   }, URLSearchParams, AbortController, console, Intl,
   Date: class extends Date { static now() { return now; } },
   setTimeout: (fn) => { const key = {}; timers.set(key, fn); return key; }, clearTimeout: (key) => timers.delete(key) });
+  for (const file of ["locales/ru.js", "locales/tr.js", "localization.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), context);
+  }
+  window.MindCoreI18n = context.MindCoreI18n;
   vm.runInContext(exposed, context);
   return { ui: context.ui, nodes, calls, badges, timers, window,
     setEnabled(value) { enabled = value; }, respond(fn) { respond = fn; }, advance(ms) { now += ms; },
@@ -83,21 +87,36 @@ function submission(id) { return { submission_id: "work-" + id, student: { produ
     assert(!f.nodes.homeworkReviewQueue.innerHTML.includes("data-homework-plan"));
     assert.equal(f.calls.filter((call) => call.url.endsWith("student-plans")).length, 0); count++;
   }
-  for (const [result, label] of [
-    [{ status: "ambiguous", complete: true }, "Несколько тарифов"],
-    [{ status: "no_membership", complete: true }, "Тариф не определён"],
+  const warningText = "Членство в указанном тарифе подтверждено. Проверка остальных тарифов не завершена";
+  const temel = { code: "TEMEL", label: "TEMEL" };
+  const yakin = { code: "YAKIN", label: "YAKIN" };
+  for (const [result, label, warned = false] of [
+    [{ status: "ambiguous", complete: true, plans: [temel, yakin] }, "Несколько тарифов"],
+    [{ status: "telegram_error", complete: false, plans: [temel], ambiguous: false }, "TEMEL", true],
+    [{ status: "telegram_error", complete: false, plans: [temel, yakin], ambiguous: true }, "Несколько тарифов", true],
+    [{ status: "no_membership", complete: true, plans: [] }, "Тариф не определён"],
     [{ status: "identity_unavailable" }, "Telegram не подтверждён"],
-    [{ status: "telegram_error", complete: false }, "Ошибка проверки"],
-    [{ status: "detected", complete: false, plans: [{ code: "TEMEL" }] }, "Ошибка проверки"],
-    [{ status: "detected", plans: [{ code: "TEMEL" }] }, "Ошибка проверки"],
+    [{ status: "telegram_error", complete: false, plans: [] }, "Ошибка проверки"],
+    [{ status: "detected", plans: [temel] }, "Ошибка проверки"],
     [{ status: "detected", complete: true, plans: [null] }, "Ошибка проверки"],
+    [{ status: "telegram_error", complete: false, plans: [null] }, "Ошибка проверки"],
+    [{ status: "telegram_error", complete: false, plans: [{ label: "<Внешний тариф>" }] }, "&lt;Внешний тариф&gt;", true],
     [{ status: "disabled" }, ""],
   ]) {
-    const f = fixture(); f.ui.configureHomeworkPlans("course-a", true);
+    const f = fixture();
     f.respond(async (body) => ({ ok: true, ...body, ...result }));
-    f.ui.queueHomeworkPlans([{ product_user_id: "one" }]); await f.idle();
-    const badge = f.ui.homeworkPlanBadge({ product_user_id: "one" });
-    assert(label ? badge.includes(label) : badge.includes(" hidden")); count++;
+    await f.ui.fetchCourseAccessSettings();
+    await f.ui.loadHomeworkReviewQueue(); await f.idle(); f.ui.renderHomeworkReviewQueue();
+    f.ui.state.activeAdminTab = "homework";
+    await f.ui.loadHomeworkReviewDetail("work"); await f.idle(); f.ui.renderHomeworkReviewDetail();
+    const badge = f.ui.homeworkPlanBadge({ product_user_id: "same" });
+    for (const markup of [badge, f.nodes.homeworkReviewQueue.innerHTML, f.nodes.homeworkReviewDetail.innerHTML]) {
+      assert(label ? markup.includes(">" + label) : markup.includes('data-homework-plan="same" hidden'));
+      assert.equal(markup.includes("data-homework-plan-warning"), warned);
+      assert.equal(markup.includes(warningText), warned);
+      if (warned) assert(markup.includes('aria-expanded="false" aria-label="' + warningText + '"'));
+    }
+    count++;
   }
   // Bounded concurrency; queued work is cancelled on course switch, stale responses ignored.
   const f = fixture(), pending = [];
@@ -146,7 +165,7 @@ function submission(id) { return { submission_id: "work-" + id, student: { produ
   editing.nodes.homeworkReviewDetail.innerHTML = "unsaved review comment";
   const badge = { textContent: "", hidden: true, getAttribute: () => "one" }; editing.badges.push(badge);
   editing.ui.queueHomeworkPlans([{ product_user_id: "one" }]); await editing.idle();
-  assert.equal(badge.textContent, "TEMEL"); assert.equal(editing.nodes.homeworkReviewDetail.innerHTML, "unsaved review comment");
+  assert.equal(badge.innerHTML, "TEMEL"); assert.equal(editing.nodes.homeworkReviewDetail.innerHTML, "unsaved review comment");
   editing.ui.clearAdminSession(); assert.equal(editing.ui.homeworkPlans.cache.size, 0); assert.equal(badge.hidden, true); count++;
   console.log(`Admin Homework plan badges: ${count} runtime scenarios passed`);
 })().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -17,7 +17,7 @@ const channels = [1, 2, 3].map((n) => ({ code: "plan_" + n, label: "Plan " + n, 
 let cases = 0;
 
 function fixture(options = {}) {
-  const trace = [], calls = [];
+  const trace = [], calls = [], failures = [];
   const tables = {
     admin_sessions: [{ account_id: 7, token_hash: "hash", expires_at: "2099-01-01", revoked_at: null }],
     accounts: [{ id: 7, status: "active" }],
@@ -38,7 +38,7 @@ function fixture(options = {}) {
         return { data: options.botConfig ?? { mode: "legacy" }, error: null };
       }
       assert.equal(name, "get_course_telegram_bot_token");
-      return { data: options.missingToken ? null : "private-test-token", error: null };
+      return { data: options.missingToken ? null : "999:private-test-token", error: null };
     },
     from(table) {
       const filters = [];
@@ -54,22 +54,38 @@ function fixture(options = {}) {
       return query;
     },
   };
-  return { trace, calls, deps: {
+  return { trace, calls, failures, deps: {
+    logMembershipFailure: (failure) => failures.push(failure),
     createSupabase: () => client,
     async fetchTelegram(url, init) {
       const body = JSON.parse(init.body);
       calls.push(body);
       const token = options.botConfig?.mode === "multi"
         ? options.botConfig.bots.find((bot) => bot.id === options.botConfig.channels.find((channel) => channel.chat_id === body.chat_id)?.bot_id)?.token
-        : "private-test-token";
+        : "999:private-test-token";
       assert(token, "Missing channel mappings must not call Telegram");
       assert.equal(url, `https://api.telegram.org/bot${token}/getChatMember`);
       assert.equal(body.user_id, "123456");
       assert(init.signal instanceof AbortSignal, "Telegram requests need a bounded timeout");
       const result = (options.results ?? ["member", "left", "kicked"])[channels.findIndex((p) => p.chat_id === body.chat_id)];
-      if (result === "timeout") throw new Error(url);
+      if (result === "timeout" || result === "network") throw new Error(url + " Authorization: secret-header");
+      if (result === "body_error") {
+        const response = new Response();
+        response.json = async () => { throw new Error(url + " private-supabase-secret"); };
+        return response;
+      }
       if (result === "malformed") return new Response("not json");
-      if (result === "api_error") return Response.json({ ok: false, description: "private-test-token" }, { status: 429 });
+      if (result === "api_error") return Response.json({
+        ok: false, error_code: 429, description: url + " private-supabase-secret",
+      }, { status: 429 });
+      if (result === "unknown_description") return Response.json({
+        ok: false, error_code: "private-test-token", description: "Bad Request: user not found " + url,
+        result: { private_info: "private-profile" },
+      }, { status: 400 });
+      if (result === "user_not_found" || result === "participant_invalid") return Response.json({
+        ok: false, error_code: 400,
+        description: result === "user_not_found" ? "Bad Request: user not found" : "PARTICIPANT_ID_INVALID",
+      }, { status: 400 });
       return Response.json({ ok: true, result: typeof result === "object" ? result : { status: result } });
     },
   } };
@@ -79,11 +95,25 @@ function fixture(options = {}) {
   const { handleRequest } = await import(handlerUrl);
   async function run(options = {}, body = { course_id: "course_a", product_user_id: studentId }, headers = { "X-Admin-Session": "session" }) {
     const f = fixture(options);
-    const response = await handleRequest(new Request("https://example.test", {
-      method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body),
-    }), f.deps);
+    const timeout = AbortSignal.timeout;
+    if (options.results?.includes("timeout")) {
+      AbortSignal.timeout = () => AbortSignal.abort(new DOMException("private-test-token", "TimeoutError"));
+    }
+    let response;
+    try {
+      response = await handleRequest(new Request("https://example.test", {
+        method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body),
+      }), f.deps);
+    } finally {
+      AbortSignal.timeout = timeout;
+    }
     const data = await response.json();
     assert(!JSON.stringify(data).includes("private-"), "Responses must not expose upstream secrets/errors");
+    const logs = JSON.stringify(f.failures);
+    for (const secret of ["private-", "api.telegram.org", "secret-header", "Authorization", "stack", "123456"]) {
+      assert(!logs.includes(secret), "Logs must not include " + secret);
+    }
+    for (const failure of f.failures) assert(!Object.keys(failure).some((key) => key in data && key !== "course_id" && key !== "product_user_id"));
     assert.equal(response.headers.get("Cache-Control"), "no-store");
     cases++;
     return { ...f, data, response };
@@ -93,6 +123,7 @@ function fixture(options = {}) {
   assert.deepEqual(r.data.plans, [{ code: "plan_1", label: "Plan 1" }]);
   assert.equal(r.calls.length, 3);
   assert(!("telegram_id" in r.data));
+  assert.equal(r.failures.length, 0);
 
   r = await run({ results: ["member", "administrator", "creator"] });
   assert.equal(r.data.status, "ambiguous"); assert.equal(r.data.ambiguous, true); assert.equal(r.data.plans.length, 3);
@@ -100,9 +131,27 @@ function fixture(options = {}) {
   assert.equal(r.data.status, "no_membership"); assert.equal(r.data.complete, true);
   r = await run({ results: [{ status: "restricted", is_member: true }, "left", "left"] });
   assert.equal(r.data.status, "detected");
-  for (const failure of ["timeout", "malformed", "api_error", "unknown", { status: "restricted" }]) {
-    r = await run({ results: [failure, "left", "left"] });
-    assert.equal(r.data.status, "telegram_error"); assert.equal(r.data.complete, false);
+  for (const [result, error_type, telegram_http_status, telegram_error_code, description] of [
+    ["timeout", "timeout", null, null, "Telegram request timed out"],
+    ["network", "network_error", null, null, "Telegram request failed"],
+    ["body_error", "network_error", 200, null, "Telegram response could not be read"],
+    ["malformed", "unexpected_response", 200, null, "Telegram response is not valid JSON"],
+    ["api_error", "telegram_api_error", 429, 429, "Telegram rate limit"],
+    ["unknown_description", "telegram_api_error", 400, null, "Telegram rejected getChatMember"],
+    ["user_not_found", "telegram_api_error", 400, 400, "User not found"],
+    ["participant_invalid", "telegram_api_error", 400, 400, "PARTICIPANT_ID_INVALID"],
+    ["unknown", "unexpected_response", 200, null, "Telegram returned an unknown or incomplete membership status"],
+    [{ status: "restricted" }, "unexpected_response", 200, null, "Telegram returned an unknown or incomplete membership status"],
+  ]) {
+    r = await run({ results: [result, "member", "left"] });
+    assert.equal(r.response.status, 200);
+    assert.equal(r.data.status, "telegram_error");
+    assert.equal(r.data.complete, false);
+    assert.deepEqual(r.data.plans, [{ code: "plan_2", label: "Plan 2" }]);
+    assert.deepEqual(r.failures, [{
+      course_id: "course_a", product_user_id: studentId, plan_code: "plan_1",
+      chat_id: channels[0].chat_id, bot_id: "999", error_type, telegram_http_status, telegram_error_code, description,
+    }]);
   }
   r = await run({ results: ["member", "timeout", "member"] });
   assert.equal(r.data.status, "telegram_error"); assert.equal(r.data.ambiguous, true); assert.equal(r.data.plans.length, 2);
@@ -153,6 +202,14 @@ function fixture(options = {}) {
   assert.equal(r.data.complete, false);
   assert.deepEqual(r.data.plans, [{ code: "plan_2", label: "Plan 2" }]);
   assert.equal(r.calls.length, 2);
+  assert.deepEqual(r.failures, [{
+    course_id: "course_a", product_user_id: studentId, plan_code: "plan_1", chat_id: channels[0].chat_id,
+    bot_id: null, error_type: "missing_binding", telegram_http_status: null, telegram_error_code: null,
+    description: "No active bot mapped to this channel",
+  }]);
+  r = await run({ botConfig, results: ["left", "api_error", "member"] });
+  assert.equal(r.failures[0].bot_id, bots[1].id);
+  assert.equal(r.failures[0].chat_id, channels[1].chat_id);
   r = await run({ botConfig: { mode: "multi", bots: [], channels: [] } });
   assert.equal(r.response.status, 500);
   assert(!r.trace.some((item) => item.rpc === "get_course_telegram_bot_token"));
