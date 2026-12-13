@@ -66,7 +66,7 @@ assert(homeworkRenderSource.includes('canSubmitText ? ['));
 for (const key of [
   "homework.answerPlaceholder", "homework.pending", "homework.revision", "homework.accepted",
   "homework.statusUnavailable", "homework.empty", "homework.maxFiles", "homework.emptyFile",
-  "homework.unsupported", "homework.tooLarge", "homework.sending", "homework.preparing",
+  "homework.unsupported", "homework.sending", "homework.preparing",
   "homework.uploading", "homework.pendingText", "homework.sendError"
 ]) assert(homeworkRenderSource.includes(`t("${key}"`), `Missing localized ${key}`);
 assert(homeworkRenderSource.includes('submissionStatus === "pending_review"'));
@@ -86,6 +86,7 @@ assert(homeworkRenderSource.includes(" multiple>"));
 assert(homeworkRenderSource.includes("textarea ? textarea.value.trim() : \"\""));
 assert(homeworkRenderSource.includes("selectedAttachments.length > 10"));
 assert(homeworkRenderSource.includes("selected.file.size <= 0"));
+assert(homeworkRenderSource.includes('selected.attachmentType === "video" ? "homework.videoTooLarge" : "homework.tooLarge"'));
 assert(homeworkRenderSource.indexOf("selected.file.size <= 0") < homeworkRenderSource.indexOf("await createStudentHomeworkUpload(homework, attachment)"));
 assert(homeworkRenderSource.includes("if (isSubmitting) return"));
 assert(homeworkRenderSource.includes("if (textarea) textarea.disabled = disabled"));
@@ -104,7 +105,7 @@ for (const mime of [
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/zip"
 ]) assert(rulesSource.includes(`"${mime}"`));
-for (const limit of ["10 * 1024 * 1024", "25 * 1024 * 1024", "100 * 1024 * 1024"])
+for (const limit of ["10 * 1024 * 1024", "25 * 1024 * 1024", "300 * 1024 * 1024"])
   assert(rulesSource.includes(`maxSize: ${limit}`));
 assert(homeworkRenderSource.includes("attachmentType: type"));
 
@@ -127,6 +128,7 @@ assert(createUploadSource.includes('upload.method !== "PUT"'));
 assert(putUploadSource.includes("fetch(upload.url"));
 assert(putUploadSource.includes('method: "PUT"'));
 assert(putUploadSource.includes('headers: { "Content-Type": upload.content_type }'));
+assert(putUploadSource.includes("body: file"));
 assert(!putUploadSource.includes("Authorization"));
 assert(!putUploadSource.includes("apikey"));
 assert(!putUploadSource.includes("getTelegramInitData"));

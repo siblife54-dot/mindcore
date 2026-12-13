@@ -2537,7 +2537,7 @@
       actionKey: "homework.addVideo",
       accept: "video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov",
       mimeTypes: ["video/mp4", "video/webm", "video/quicktime"],
-      maxSize: 100 * 1024 * 1024
+      maxSize: 300 * 1024 * 1024
     }
   };
 
@@ -2667,7 +2667,7 @@
         attachmentTypes.map(function (type) {
           var rules = HOMEWORK_ATTACHMENT_RULES[type];
           return '<input class="lesson-homework__file-input" id="homeworkAttachment-' + type + '" type="file" data-attachment-type="' + type + '" accept="' + rules.accept + '" multiple>' +
-            '<label class="lesson-homework__upload-control" for="homeworkAttachment-' + type + '">' + escapeHtml(t(rules.actionKey)) + '</label>';
+            '<label class="lesson-homework__upload-control" for="homeworkAttachment-' + type + '">' + escapeHtml(t(rules.actionKey, { maxSize: rules.maxSize / (1024 * 1024) })) + '</label>';
         }).join(""),
         '</div>',
         '<ul class="lesson-homework__file-list" aria-live="polite" hidden></ul>'
@@ -2809,7 +2809,8 @@
               return;
             }
             if (selected.file.size > rules.maxSize) {
-              showMessage(t("homework.tooLarge", { name: selected.file.name }));
+              var errorKey = selected.attachmentType === "video" ? "homework.videoTooLarge" : "homework.tooLarge";
+              showMessage(t(errorKey, { name: selected.file.name, maxSize: rules.maxSize / (1024 * 1024) }));
               return;
             }
           }

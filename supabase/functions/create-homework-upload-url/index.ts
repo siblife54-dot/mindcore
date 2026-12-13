@@ -15,9 +15,10 @@ const corsHeaders = {
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const EXPIRES_IN = 300;
+const VIDEO_UPLOAD_EXPIRES_IN = 2 * 60 * 60;
 const FILE_RULES = {
   image: { maxSize: 10 * 1024 * 1024, mimeTypes: ["image/jpeg", "image/png", "image/webp"] },
-  video: { maxSize: 100 * 1024 * 1024, mimeTypes: ["video/mp4", "video/webm", "video/quicktime"] },
+  video: { maxSize: 300 * 1024 * 1024, mimeTypes: ["video/mp4", "video/webm", "video/quicktime"] },
   file: {
     maxSize: 25 * 1024 * 1024,
     mimeTypes: [
@@ -171,10 +172,11 @@ Deno.serve(async (request: Request) => {
     try {
       const s3 = new S3Client({ endpoint, region, credentials: { accessKeyId, secretAccessKey } });
       const command = new PutObjectCommand({ Bucket: bucket, Key: storagePath, ContentType: mimeType });
-      const uploadUrl = await getSignedUrl(s3, command, { expiresIn: EXPIRES_IN });
+      const expiresIn = input.attachment_type === "video" ? VIDEO_UPLOAD_EXPIRES_IN : EXPIRES_IN;
+      const uploadUrl = await getSignedUrl(s3, command, { expiresIn });
       return jsonResponse({ ok: true, upload: {
         url: uploadUrl, storage_path: storagePath, method: "PUT", content_type: mimeType,
-        expires_in: EXPIRES_IN, max_size_bytes: rules.maxSize,
+        expires_in: expiresIn, max_size_bytes: rules.maxSize,
       } });
     } catch (_error) {
       // SDK errors and signed URLs can contain sensitive request details; log neither.
