@@ -100,10 +100,11 @@ async function testHomeworkCycle(telegram, auth) {
   const attempts = [];
   const attachments = [];
   const storage = new Map();
+  const uploadExpirations = [];
   const { supabase, profiles, products } = studentFixture({
     lessons: () => [{ id: 1, course_id: courseId }],
     lesson_homeworks: () => [{ id: homeworkId, lesson_id: 1, is_enabled: true,
-      allowed_response_types: ["text", "file"], unlock_rule: "after_approval" }],
+      allowed_response_types: ["text", "file", "video"], unlock_rule: "after_approval" }],
     homework_submissions: () => submissions,
     homework_attempts: () => [...attempts].reverse(),
     homework_attachments: () => attachments,
@@ -161,7 +162,10 @@ async function testHomeworkCycle(telegram, auth) {
       createClient: () => supabase,
       S3Client, CopyObjectCommand, DeleteObjectCommand, HeadObjectCommand: StorageCommand,
       GetObjectCommand: StorageCommand, PutObjectCommand: StorageCommand,
-      getSignedUrl: async () => "https://storage.example.test/signed",
+      getSignedUrl: async (_client, _command, { expiresIn }) => {
+        if (name === "create-homework-upload-url") uploadExpirations.push(expiresIn);
+        return "https://storage.example.test/signed";
+      },
       console: { log() {}, info() {}, warn() {}, error() {} },
     });
     return (bot, payload = {}) => handler(new Request("https://example.test", {
@@ -192,6 +196,8 @@ async function testHomeworkCycle(telegram, auth) {
   });
   assert.equal(response.status, 200);
   const { upload: uploadDetails } = await response.json();
+  assert.equal(uploadDetails.max_size_bytes, 25 * 1024 * 1024);
+  assert.equal(uploadDetails.expires_in, 300);
   storage.set(uploadDetails.storage_path, { ContentType: "application/pdf", ContentLength: 20 });
 
   response = await finalize(bots[2], {
@@ -206,8 +212,41 @@ async function testHomeworkCycle(telegram, auth) {
   assert.equal(response.status, 200);
   assert.equal((await response.json()).attachment.original_name, "revision.pdf");
 
+  const videoLimit = 314572800;
+  const video = { homework_id: homeworkId, attachment_type: "video", mime_type: "video/mp4", file_name: "revision.mp4" };
+  submissions[0].status = "revision_requested";
+  response = await upload(bots[0], { ...video, size_bytes: videoLimit + 1 });
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error.code, "file_too_large");
+  assert.deepEqual(uploadExpirations, [300], "An oversized file must not get a signed URL");
+
+  response = await upload(bots[0], { ...video, size_bytes: videoLimit });
+  assert.equal(response.status, 200);
+  const { upload: videoUpload } = await response.json();
+  assert.equal(videoUpload.max_size_bytes, videoLimit);
+  assert.equal(videoUpload.expires_in, 7200);
+  assert.deepEqual(uploadExpirations, [300, 7200]);
+
+  const videoSubmission = {
+    homework_id: homeworkId, student_text: "", attachments: [
+      { storage_path: videoUpload.storage_path, attachment_type: "video", original_name: video.file_name },
+    ],
+  };
+  const videoMetadata = { ContentType: "video/mp4", ContentLength: videoLimit + 1 };
+  storage.set(videoUpload.storage_path, videoMetadata);
+  response = await finalize(bots[2], videoSubmission);
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error.code, "file_too_large");
+  assert.equal(attempts.length, 2, "An oversized storage object must not create an attempt");
+
+  videoMetadata.ContentLength = videoLimit;
+  response = await finalize(bots[2], videoSubmission);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).attempt_number, 3);
+  assert.equal(attachments.at(-1).size_bytes, videoLimit);
+
   submissions[0].status = "accepted";
-  attempts[1].status = "accepted";
+  attempts.at(-1).status = "accepted";
   response = await read(bots[0]);
   assert.equal((await response.json()).homeworks[0].submission.latest_attempt.status, "accepted");
   response = await read({ token: legacyToken });
@@ -304,7 +343,7 @@ async function testHomeworkCycle(telegram, auth) {
     globalThis.fetch = previousFetch;
   }
   await testHomeworkCycle(telegram, auth);
-  console.log("Homework Edge Function cycle passed: read, text, revision with upload, attachment download and accepted read");
+  console.log("Homework Edge Function cycle passed, including the video boundary (314572800 bytes)");
   console.log("Course Telegram auth passed: three signing keys, legacy and rollback, channel checks and stable student identity");
 })().catch(error => {
   console.error(error);

@@ -71,10 +71,13 @@ assert(upload.includes("crypto.randomUUID()"));
 assert(upload.includes("const EXPIRES_IN = 300"));
 for (const mime of ["image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm", "video/quicktime",
   "application/pdf", "text/plain", "application/msword", "application/zip"]) assert(upload.includes(mime));
-for (const limit of ["10 * 1024 * 1024", "100 * 1024 * 1024", "25 * 1024 * 1024"]) assert(upload.includes(limit));
+for (const limit of ["10 * 1024 * 1024", "300 * 1024 * 1024", "25 * 1024 * 1024"]) {
+  assert(upload.includes(limit));
+  assert(finalize.includes(limit));
+}
 assert(upload.includes("Key: storagePath"), "Signing must use the server-generated object key");
 assert(upload.includes("ContentType: mimeType"));
-assert(upload.includes("getSignedUrl(s3, command, { expiresIn: EXPIRES_IN })"));
+assert(upload.includes("getSignedUrl(s3, command, { expiresIn })"));
 const realCourseId = "course_1781255103582";
 assert(realCourseId.trim() && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(realCourseId));
 assert(upload.includes('typeof input.course_id !== "string" || !input.course_id.trim()'), "Non-empty course IDs must be accepted");

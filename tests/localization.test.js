@@ -34,9 +34,15 @@ assert.equal(i18n.t("lesson.group.section"), "BÖLÜM");
 assert.equal(i18n.t("errors.lessonBlocksLoad"), "Ders blokları yüklenemedi");
 assert.equal(i18n.t("forms.otherRequired", { label: "Açıklama" }), "«Açıklama» alanını doldurun veya seçimi kaldırın.");
 assert.equal(i18n.t("homework.uploading", { current: 1, total: 3 }), "Yükleniyor: 1/3...");
+assert.equal(i18n.t("homework.addVideo", { maxSize: 300 }), "Video ekle (en fazla 300 MB)");
+assert.equal(i18n.t("homework.videoTooLarge", { name: "video.mp4", maxSize: 300 }),
+  "«video.mp4» videosu çok büyük. En fazla 300 MB yükleyebilirsiniz.");
 assert.equal(i18n.t("renewal.days", { count: 30 }), "+30 gün erişim");
 i18n.setLanguage("ru");
 assert.equal(i18n.t("homework.pending"), "На проверке", "A second Russian course must restore Russian UI strings");
+assert.equal(i18n.t("homework.addVideo", { maxSize: 300 }), "Добавить видео (до 300 МБ)");
+assert.equal(i18n.t("homework.videoTooLarge", { name: "video.mp4", maxSize: 300 }),
+  "Видео «video.mp4» слишком большое. Максимальный размер — 300 МБ.");
 const sourceFiles = ["app.js", "startup-screen.js", "agreement-screen.js", "renewal-screen.js"]
   .map((file) => fs.readFileSync(path.join(root, file), "utf8")).join("\n");
 const usedKeys = [...sourceFiles.matchAll(/\bt\("([a-zA-Z0-9_.]+)"/g)].map((match) => match[1]);
