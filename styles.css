@@ -2538,7 +2538,9 @@ html[data-course-id="course_1781255103582"] body .lesson-audio-player__title {
 
 /* Student navigation and homework sheet */
 :root {
-  --student-nav-height: 62px;
+  --student-nav-height: 44px;
+  --student-nav-fab-size: 46px;
+  --student-nav-fab-rise: 16px;
   --student-safe-top: max(env(safe-area-inset-top, 0px), var(--student-tg-top, 0px));
   --student-safe-right: max(env(safe-area-inset-right, 0px), var(--student-tg-right, 0px));
   --student-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--student-tg-bottom, 0px));
@@ -2547,10 +2549,11 @@ html[data-course-id="course_1781255103582"] body .lesson-audio-player__title {
 }
 
 body.student-navigation-visible {
-  padding-bottom: calc(30px + var(--student-nav-height) + var(--student-safe-bottom));
+  padding-bottom: calc(30px + var(--student-nav-height) + var(--student-nav-fab-rise) + var(--student-safe-bottom));
 }
 
 .student-navigation {
+  --student-nav-icon-ink: var(--button-text, var(--text));
   position: fixed;
   z-index: 50;
   inset: auto 0 var(--student-viewport-bottom, 0px);
@@ -2565,7 +2568,14 @@ body.student-navigation-visible {
   background: var(--card);
   background: color-mix(in srgb, var(--card) 82%, var(--bg));
   backdrop-filter: blur(16px);
-  box-shadow: var(--shadow);
+}
+
+body:is(.theme-fitness-power, .theme-business-black) .student-navigation {
+  --student-nav-icon-ink: var(--bg);
+}
+
+body:is(.theme-soft-women, .theme-matcha-aesthetic) .student-navigation {
+  --student-nav-icon-ink: var(--text);
 }
 
 .student-navigation[hidden],
@@ -2594,15 +2604,26 @@ body .student-homework-sheet .student-homework-sheet__close {
 body .student-navigation .student-navigation__button {
   display: grid;
   place-items: center;
-  align-content: center;
-  gap: 3px;
-  min-height: calc(var(--student-nav-height) - 1px);
-  padding: 5px 12px;
-  color: var(--accent);
-  border-radius: var(--radius-md);
-  font-size: 11px;
+  align-self: flex-start;
+  gap: 2px;
+  margin-top: calc(-1px - var(--student-nav-fab-rise));
+  padding: 0 12px;
+  color: var(--text);
+  font-size: 10px;
   font-weight: 600;
-  line-height: 1.25;
+  line-height: 1.1;
+}
+
+.student-navigation__button > svg {
+  display: block;
+  width: var(--student-nav-fab-size);
+  height: var(--student-nav-fab-size);
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--student-nav-icon-ink);
+  box-shadow: 0 3px 8px color-mix(in srgb, var(--text) 20%, transparent);
 }
 
 body .student-navigation .student-navigation__button:disabled {
@@ -2614,6 +2635,13 @@ body .student-navigation .student-navigation__button:disabled {
 .student-homework-sheet__close:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -3px;
+}
+
+.student-navigation__button:disabled > svg {
+  background: var(--card-2);
+  background: color-mix(in srgb, var(--card-2) 88%, var(--muted));
+  color: inherit;
+  box-shadow: none;
 }
 
 html.student-homework-open {
