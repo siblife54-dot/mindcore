@@ -2433,12 +2433,26 @@
     var telegramInitData = getTelegramInitData();
     if (isPreviewMode() || !telegramInitData) return [];
 
-    var payload = await requestStudentHomework({
+    var body = {
       course_id: getActiveCourseId(),
       platform: "telegram",
       platform_auth_data: telegramInitData
-    });
-    if (!Array.isArray(payload.homeworks)) throw new Error("Invalid Homework response");
+    };
+    var payload;
+    try {
+      payload = await requestStudentHomework(Object.assign({ include_center_summary: true }, body));
+      if (!Array.isArray(payload.homeworks)) throw new Error("Invalid Homework response");
+    } catch (error) {
+      window.StudentNavigation?.setHomeworkAvailability("error");
+      // Keep lesson progression and the submission form working with the original response.
+      payload = await requestStudentHomework(body);
+      if (!Array.isArray(payload.homeworks)) throw new Error("Invalid Homework response");
+      return payload.homeworks;
+    }
+
+    var enabled = payload.center_summary?.homework_enabled;
+    var availability = typeof enabled === "boolean" ? (enabled ? "enabled" : "disabled") : "error";
+    window.StudentNavigation?.setHomeworkAvailability(availability);
     return payload.homeworks;
   }
 
@@ -3144,7 +3158,7 @@
       stateBox.hidden = false;
       stateBox.textContent = t("dashboard.empty");
       await renderProgress(lessons);
-      return;
+      return true;
     }
 
     stateBox.hidden = true;
@@ -3244,6 +3258,7 @@
     }
 
     await renderProgress(lessons);
+    return true;
   }
 
   async function renderProgress(lessons) {
@@ -3790,6 +3805,7 @@
         updateCompletionControl(null);
       }
     }
+    return true;
   }
 
   function pluralizeRu(count, forms) {
@@ -3944,10 +3960,17 @@
       }
 
       var renderCourseInterface = async function () {
-        if (page === "dashboard") await fetchCourseForms();
-        if (page === "dashboard") await renderDashboard(lessons, config);
-        if (page === "lesson") await renderLesson(lessons);
+        var rendered = false;
+        if (page === "dashboard") {
+          await fetchCourseForms();
+          rendered = await renderDashboard(lessons, config);
+        }
+        if (page === "lesson") rendered = await renderLesson(lessons);
         if (window.StartupScreen && typeof window.StartupScreen.hide === "function") window.StartupScreen.hide();
+        if (rendered && !isPreviewMode() && window.StudentNavigation) {
+          if (!getTelegramInitData()) window.StudentNavigation.setHomeworkAvailability("unavailable");
+          window.StudentNavigation.show();
+        }
       };
 
       try {

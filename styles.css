@@ -1741,7 +1741,7 @@ body.theme-matcha-aesthetic::before {
 }
 
 /* Не ставить transform/filter/contain на body/theme root — это ломает position: fixed модалки в Telegram/WebView. */
-body.theme-matcha-aesthetic > :not(.nutrition-modal):not(#mindcoreAgreementScreen) {
+body.theme-matcha-aesthetic > :not(.nutrition-modal):not(#mindcoreAgreementScreen):not(.student-navigation):not(.student-homework-sheet) {
   position: relative;
   z-index: 1;
 }
@@ -1851,7 +1851,7 @@ body.theme-emerald-gold::before {
 }
 
 /* Не ставить transform/filter/contain на body/theme root — это ломает position: fixed модалки в Telegram/WebView. */
-body.theme-emerald-gold > :not(.nutrition-modal):not(#mindcoreAgreementScreen) {
+body.theme-emerald-gold > :not(.nutrition-modal):not(#mindcoreAgreementScreen):not(.student-navigation):not(.student-homework-sheet) {
   position: relative;
   z-index: 1;
 }
@@ -2534,4 +2534,195 @@ html[data-course-id="course_1781255103582"] body .lesson-block-group__text > str
 html[data-course-id="course_1781255103582"] body .lesson-audio-player__title {
   font-size: 16px;
   line-height: 1.2;
+}
+
+/* Student navigation and homework sheet */
+:root {
+  --student-nav-height: 62px;
+  --student-safe-top: max(env(safe-area-inset-top, 0px), var(--student-tg-top, 0px));
+  --student-safe-right: max(env(safe-area-inset-right, 0px), var(--student-tg-right, 0px));
+  --student-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--student-tg-bottom, 0px));
+  --student-safe-left: max(env(safe-area-inset-left, 0px), var(--student-tg-left, 0px));
+  --student-safe-inline: max(var(--student-safe-left), var(--student-safe-right));
+}
+
+body.student-navigation-visible {
+  padding-bottom: calc(30px + var(--student-nav-height) + var(--student-safe-bottom));
+}
+
+.student-navigation {
+  position: fixed;
+  z-index: 50;
+  inset: auto 0 var(--student-viewport-bottom, 0px);
+  width: min(100%, 460px);
+  margin-inline: auto;
+  box-sizing: border-box;
+  min-height: calc(var(--student-nav-height) + var(--student-safe-bottom));
+  padding: 0 var(--student-safe-inline) var(--student-safe-bottom);
+  display: flex;
+  justify-content: center;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  background: color-mix(in srgb, var(--card) 82%, var(--bg));
+  backdrop-filter: blur(16px);
+  box-shadow: var(--shadow);
+}
+
+.student-navigation[hidden],
+.student-navigation.is-keyboard-hidden {
+  display: none;
+}
+
+.student-homework-open .student-navigation {
+  visibility: hidden;
+}
+
+body:has(> .nutrition-modal:not([hidden])) .student-navigation {
+  visibility: hidden;
+}
+
+body .student-navigation .student-navigation__button,
+body .student-homework-sheet .student-homework-sheet__close {
+  appearance: none;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+body .student-navigation .student-navigation__button {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 3px;
+  min-height: calc(var(--student-nav-height) - 1px);
+  padding: 5px 12px;
+  color: var(--accent);
+  border-radius: var(--radius-md);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+body .student-navigation .student-navigation__button:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.student-navigation__button:focus-visible,
+.student-homework-sheet__close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+
+html.student-homework-open {
+  overflow: hidden;
+}
+
+html.student-homework-open body {
+  position: fixed;
+  inset: var(--student-nav-scroll-top) 0 auto;
+  overflow: hidden;
+}
+
+.student-homework-sheet {
+  position: fixed;
+  inset: auto 0 var(--student-viewport-bottom, 0px);
+  width: min(calc(100% - 2 * max(8px, var(--student-safe-inline))), 520px);
+  max-width: none;
+  max-height: calc(var(--student-viewport-height, 100dvh) - max(12px, var(--student-safe-top)));
+  margin: 0 auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: linear-gradient(var(--card), var(--card-2));
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+.student-homework-sheet[open] {
+  animation: student-sheet-open 200ms ease-out both;
+}
+
+.student-homework-sheet.is-closing {
+  animation: student-sheet-close 200ms ease-in both;
+}
+
+.student-homework-sheet::backdrop {
+  background: color-mix(in srgb, var(--bg) 30%, transparent);
+  backdrop-filter: brightness(0.5);
+}
+
+.student-homework-sheet[open]::backdrop {
+  animation: student-backdrop-fade 200ms ease-out both;
+}
+
+.student-homework-sheet.is-closing::backdrop {
+  animation: student-backdrop-fade 200ms ease-in reverse both;
+}
+
+.student-homework-sheet__panel {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(var(--student-viewport-height, 100dvh) - max(12px, var(--student-safe-top)) - 2px);
+}
+
+.student-homework-sheet__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.student-homework-sheet__header h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+body .student-homework-sheet .student-homework-sheet__close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: var(--text);
+  border-radius: var(--radius-md);
+}
+
+.student-homework-sheet__content {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 16px max(24px, var(--student-safe-bottom));
+  color: var(--muted);
+}
+
+.student-homework-sheet__content p {
+  margin: 0;
+}
+
+@keyframes student-sheet-open {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+@keyframes student-sheet-close {
+  from { transform: translateY(0); }
+  to { transform: translateY(100%); }
+}
+
+@keyframes student-backdrop-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .student-homework-sheet[open],
+  .student-homework-sheet[open]::backdrop {
+    animation: none;
+  }
 }
