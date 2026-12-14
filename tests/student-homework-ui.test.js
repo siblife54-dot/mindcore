@@ -429,3 +429,209 @@ testHomeworkReadOrdering().catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });
+
+const homeworkDetailCss = fs.readFileSync("styles.css", "utf8");
+const homeworkDetailSource = fs.readFileSync("student-homework-detail.js", "utf8");
+assert.match(homeworkDetailCss, /\.student-homework-detail__heading > p\s*\{[^}]*overflow-wrap:\s*anywhere/);
+assert.match(homeworkDetailCss, /\.student-homework-detail__file\s*\{[^}]*minmax\(0, 1fr\)/);
+assert.match(homeworkDetailCss, /\.student-homework-detail__file-info\s*\{[^}]*overflow-wrap:\s*anywhere/);
+assert.match(homeworkDetailCss, /\.student-homework-detail__answer p,\s*\.student-homework-detail__comment p\s*\{[^}]*overflow-wrap:\s*anywhere/);
+assert.match(homeworkDetailSource, /student-homework-detail__resubmit btn btn-primary", t\("homework\.detail\.resubmit"\)/);
+const resubmitRule = homeworkDetailCss.match(/body \.student-homework-sheet \.student-homework-detail__resubmit\s*\{([^}]+)\}/)?.[1];
+assert.match(resubmitRule, /background: var\(--homework-resubmit-bg, var\(--accent\)\)/);
+assert.match(resubmitRule, /color: var\(--homework-resubmit-text, var\(--bg\)\)/);
+assert.match(homeworkDetailCss, /\.student-homework-detail__resubmit:focus-visible\s*\{[^}]*outline:/);
+
+function assertHomeworkActionContrast() {
+  const themeClasses = [
+    "dark-premium", "light-clean", "fitness-power", "soft-women", "business-black",
+    "wow-glass", "matcha-aesthetic", "emerald-gold", "minimal-beige"
+  ];
+  const rules = [...homeworkDetailCss.matchAll(/^([^\n{}]+)\{([^{}]*)\}/gm)];
+  const fromHex = (color) => color.slice(1).match(/../g).map((value) => parseInt(value, 16) / 255);
+  const luminance = (rgb) => rgb.reduce((sum, channel, index) => {
+    const linear = channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    return sum + linear * [0.2126, 0.7152, 0.0722][index];
+  }, 0);
+
+  for (const theme of themeClasses) {
+    const tokens = {};
+    const themeClass = ".theme-" + theme;
+    for (const [, statement, body] of rules) {
+      const selector = statement.trim();
+      const group = selector.match(/^body:is\(([^)]+)\)$/)?.[1].split(/,\s*/);
+      if ([":root", themeClass, "body" + themeClass].includes(selector) || group?.includes(themeClass)) {
+        for (const [, name, value] of body.matchAll(/(--[\w-]+):\s*([^;]+);/g)) tokens[name] = value.trim();
+      }
+    }
+
+    function colors(token) {
+      const value = tokens[token];
+      const ref = value.match(/^var\((--[\w-]+)\)$/);
+      if (ref) return colors(ref[1]);
+      const mix = value.match(/^color-mix\(in srgb, var\((--[\w-]+)\) (\d+)%, var\((--[\w-]+)\)\)$/);
+      if (mix) {
+        const [left] = colors(mix[1]);
+        const [right] = colors(mix[3]);
+        const weight = Number(mix[2]) / 100;
+        return [left.map((channel, index) => channel * weight + right[index] * (1 - weight))];
+      }
+      const hex = value.match(/#[\da-f]{6}\b/gi);
+      assert(hex, `Unsupported resubmission color ${value}`);
+      return hex.map(fromHex);
+    }
+
+    const [foreground] = colors(tokens["--homework-resubmit-text"] ? "--homework-resubmit-text" : "--bg");
+    const backgrounds = colors(tokens["--homework-resubmit-bg"] ? "--homework-resubmit-bg" : "--accent");
+    for (const background of backgrounds) {
+      const [low, high] = [luminance(foreground), luminance(background)].sort((left, right) => left - right);
+      assert((high + 0.05) / (low + 0.05) >= 4.5, `Homework resubmission contrast in ${theme}`);
+    }
+  }
+}
+
+assertHomeworkActionContrast();
+console.log("Homework titles wrap and resubmission colors pass contrast in all theme palettes");
+
+async function testHomeworkListRefresh() {
+  const { runInNewContext } = require("node:vm");
+  class ListElement {
+    constructor(tag) {
+      this.tag = tag;
+      this.children = [];
+      this.dataset = {};
+      this.classList = { add() {} };
+      this.listeners = {};
+    }
+    append(...children) {
+      children.forEach((child) => {
+        if (child.tag === "fragment") this.children.push(...child.children);
+        else this.children.push(child);
+      });
+    }
+    prepend(child) { this.children.unshift(child); }
+    replaceChildren(...children) { this.children = children; }
+    setAttribute() {}
+    removeAttribute() {}
+    addEventListener(name, handler) { this.listeners[name] = handler; }
+  }
+  const window = { addEventListener() {}, MindCoreI18n: { getLanguage: () => "ru", t: (key) => key } };
+  const document = {
+    createElement: (tag) => new ListElement(tag),
+    createElementNS: (_namespace, tag) => new ListElement(tag),
+    createDocumentFragment: () => new ListElement("fragment")
+  };
+  runInNewContext(fs.readFileSync("student-homework-list.js", "utf8"), { window, document, AbortController });
+
+  const root = new ListElement("div");
+  const course = { courseId: "course" };
+  const requests = [];
+  const appliedCounts = [];
+  let active = course;
+  let replacements = 0;
+  const list = window.StudentHomeworkList.create(root, {
+    isContext: (context) => context === active,
+    onContextChange() {},
+    onPageStart() {},
+    onPage: (_, page) => appliedCounts.push(page.counts.unread),
+    preservePosition: (replace) => { replacements++; replace(); },
+    loadPage: (courseId, cursor, signal) => new Promise((resolve, reject) => {
+      requests.push({ courseId, cursor, signal, resolve, reject });
+    })
+  });
+  const [, cards, feedback, action] = root.children;
+  const record = (id, unread = false) => ({ submission_id: id, has_unread: unread, lesson_title: id });
+  const first = record("first", true);
+  const second = record("second");
+  const third = record("third");
+  const next = (row) => ({ submission_id: row.submission_id, has_unread: row.has_unread });
+  const page = (row, cursor, unread = 1) => ({
+    homework_enabled: true, counts: { total: 3, pending_review: 1, accepted: 2, revision_requested: 0, unread },
+    submissions: [row], next_cursor: cursor
+  });
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  const respond = async (data) => { requests.at(-1).resolve(data); await tick(); };
+  const labels = () => cards.children.map((item) => item.children[0].dataset.submissionId);
+
+  list.open(course);
+  await respond(page(first, next(first)));
+  action.listeners.click();
+  await respond(page(second, next(second)));
+  const saved = cards.children.slice();
+  const unchanged = list.refresh(true);
+  assert.equal(requests.at(-1).cursor, null);
+  assert(feedback.hidden && !action.disabled);
+  await respond(page({ ...first }, next(first)));
+  assert.deepEqual(requests.at(-1).cursor, next(first));
+  await respond(page({ ...second }, next(second)));
+  await unchanged;
+  assert.deepEqual(cards.children, saved);
+  assert.equal(replacements, 0);
+
+  // The unread work moves between pages while all counters remain identical.
+  const reordered = list.refresh(true);
+  const newlyUnread = { ...second, has_unread: true };
+  const nowRead = { ...first, has_unread: false };
+  await respond(page(newlyUnread, next(newlyUnread)));
+  assert.deepEqual(requests.at(-1).cursor, next(newlyUnread));
+  await respond(page(nowRead, next(nowRead)));
+  await reordered;
+  assert.deepEqual(labels(), ["second", "first"]);
+  assert.equal(list.getCard("second").dataset.hasUnread, "true");
+  assert.equal(replacements, 1);
+
+  const failure = list.refresh(true);
+  await respond(page(newlyUnread, next(newlyUnread)));
+  requests.at(-1).reject(new Error("network error"));
+  await failure;
+  assert.deepEqual(labels(), ["second", "first"]);
+  assert(feedback.hidden && !action.disabled);
+  action.listeners.click();
+  assert.equal(requests.at(-1).cursor, null, "Verify the cursor before loading more after a failed refresh");
+  await respond(page(newlyUnread, next(newlyUnread)));
+  await respond(page(nowRead, next(nowRead)));
+  assert.deepEqual(requests.at(-1).cursor, next(nowRead));
+  await respond(page(third, null));
+  assert.deepEqual(labels(), ["second", "first", "third"]);
+
+  const oldRefresh = list.refresh(true);
+  const oldRequest = requests.at(-1);
+  const currentRefresh = list.refresh(false);
+  assert(oldRequest.signal.aborted);
+  oldRequest.resolve(page(record("stale"), null, 0));
+  await oldRefresh;
+  assert.equal(appliedCounts.at(-1), 1);
+  await respond(page(newlyUnread, next(newlyUnread)));
+  await respond(page(nowRead, next(nowRead)));
+  await respond(page(third, null));
+  await currentRefresh;
+  assert.deepEqual(labels(), ["second", "first", "third"]);
+
+  const previousCourse = list.refresh(true);
+  const courseRequest = requests.at(-1);
+  active = { courseId: "other" };
+  list.open(active);
+  assert(courseRequest.signal.aborted);
+  courseRequest.resolve(page(first, null));
+  await previousCourse;
+  const other = record("other");
+  await respond(page(other, next(other)));
+  assert.deepEqual(labels(), ["other"]);
+
+  action.listeners.click();
+  const pagination = requests.at(-1);
+  await list.refresh(true);
+  assert.equal(requests.at(-1), pagination, "Wait for the ongoing pagination request instead of duplicating it");
+  const later = record("later");
+  await respond(page(later, null));
+  assert.equal(requests.at(-1).cursor, null, "Revalidate the loaded range after pagination settles");
+  await respond(page(other, next(other)));
+  await respond(page(later, null));
+  assert.deepEqual(labels(), ["other", "later"]);
+  console.log("Homework refresh preserves pages and cursors, handles same-count reorders and ignores stale requests");
+}
+
+testHomeworkListRefresh().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

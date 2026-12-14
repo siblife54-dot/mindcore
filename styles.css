@@ -2952,6 +2952,10 @@ body .student-homework-sheet button.student-homework-list__card {
   font-size: 16px;
 }
 
+.student-homework-detail__heading > p {
+  overflow-wrap: anywhere;
+}
+
 .student-homework-detail__heading .student-homework-list__status {
   margin-top: 8px;
   font-size: 12px;
@@ -3089,6 +3093,30 @@ body .student-homework-sheet .student-homework-detail__file-action {
 .student-homework-detail__action {
   margin-top: 12px;
   min-height: 44px;
+}
+
+body:is(.theme-light-clean, .theme-wow-glass, .theme-minimal-beige) {
+  --homework-resubmit-bg: var(--button-bg);
+  --homework-resubmit-text: var(--button-text);
+}
+
+body.theme-dark-premium {
+  --homework-resubmit-bg: color-mix(in srgb, var(--accent) 84%, var(--bg));
+  --homework-resubmit-text: var(--text);
+}
+
+body:is(.theme-soft-women, .theme-matcha-aesthetic) {
+  --homework-resubmit-text: var(--text);
+}
+
+body .student-homework-sheet .student-homework-detail__resubmit {
+  background: var(--homework-resubmit-bg, var(--accent));
+  color: var(--homework-resubmit-text, var(--bg));
+}
+
+.student-homework-detail__resubmit:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
 }
 
 @keyframes student-sheet-open {

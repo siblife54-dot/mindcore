@@ -80,6 +80,11 @@
     return indicator;
   }
 
+  function sameFields(left, right) {
+    var keys = Object.keys(left);
+    return keys.length === Object.keys(right).length && keys.every(function (key) { return left[key] === right[key]; });
+  }
+
   function create(root, options) {
     var i18n = window.MindCoreI18n;
     var t = i18n.t;
@@ -100,7 +105,14 @@
     cards.setAttribute("aria-label", t("homework.list.submissions"));
     action.type = "button";
     action.addEventListener("click", function () {
-      if (session) void loadPage(session);
+      if (!session) return;
+      if (session.refreshing) {
+        session.loadMorePending = session.cursor !== null;
+      } else if (session.needsRefresh) {
+        void refresh(false, session.cursor !== null);
+      } else {
+        void loadPage(session);
+      }
     });
     window.addEventListener("popstate", function () {
       if (session) isCurrent(session);
@@ -109,12 +121,14 @@
     reset();
 
     function setFeedback(key) {
-      feedback.textContent = key ? t(key) : "";
+      var text = key ? t(key) : "";
+      if (feedback.textContent !== text) feedback.textContent = text;
       feedback.hidden = !key;
     }
 
     function setAction(key, loading) {
-      action.textContent = key ? t(key) : "";
+      var text = key ? t(key) : "";
+      if (action.textContent !== text) action.textContent = text;
       action.hidden = !key;
       action.disabled = Boolean(loading);
     }
@@ -173,64 +187,103 @@
       arrow.classList.add("student-homework-list__arrow");
       card.append(body, arrow);
       item.append(card);
-      return { item: item, card: card, indicator: indicator };
+      return { row: row, item: item, card: card, indicator: indicator };
     }
 
-    function renderPage(current, page) {
+    function replaceCards(current, rows) {
+      var previous = current.cards;
+      var replacement = new Map();
+      rows.forEach(function (row) {
+        var entry = previous.get(row.submission_id);
+        replacement.set(row.submission_id, entry && sameFields(entry.row, row) ? entry : createCard(row));
+      });
+      var previousOrder = Array.from(previous.values());
+      var nextOrder = Array.from(replacement.values());
+      current.cards = replacement;
+      if (previousOrder.length === nextOrder.length && nextOrder.every(function (entry, index) {
+        return entry === previousOrder[index];
+      })) return;
+
+      options.preservePosition(function () {
+        cards.replaceChildren(...nextOrder.map(function (entry) { return entry.item; }));
+      });
+    }
+
+    function renderPage(current, page, refreshedPages) {
       if (!page.homework_enabled) {
         reset();
         current.cursor = null;
         current.cards.clear();
-        current.refresh = false;
+        current.loadedPages = 0;
+        current.counts = null;
+        current.refreshPending = false;
         setFeedback("homework.navigation.disabled");
         return;
       }
       countsKeys.forEach(function (key, index) {
-        countNodes[index].textContent = String(page.counts[key]);
+        var value = String(page.counts[key]);
+        if (countNodes[index].textContent !== value) countNodes[index].textContent = value;
       });
       summary.hidden = false;
-      if (current.refresh) current.cards.clear();
-      var fragment = document.createDocumentFragment();
-      page.submissions.forEach(function (row) {
-        if (current.cards.has(row.submission_id)) return;
-        var entry = createCard(row);
-        fragment.append(entry.item);
-        current.cards.set(row.submission_id, entry);
-      });
-      if (current.refresh) {
-        options.preservePosition(function () { cards.replaceChildren(fragment); });
-        current.refresh = false;
+      if (refreshedPages) {
+        replaceCards(current, page.submissions);
+        current.loadedPages = refreshedPages;
       } else {
+        var fragment = document.createDocumentFragment();
+        page.submissions.forEach(function (row) {
+          if (current.cards.has(row.submission_id)) return;
+          var entry = createCard(row);
+          fragment.append(entry.item);
+          current.cards.set(row.submission_id, entry);
+        });
         cards.append(fragment);
+        current.loadedPages += 1;
       }
+      current.counts = page.counts;
       current.cursor = page.next_cursor;
       setAction(current.cursor ? "homework.list.more" : null);
       if (!current.cards.size) setFeedback("homework.list.empty");
       else setFeedback();
     }
 
-    async function loadPage(current) {
-      if (!isCurrent(current) || current.request) return;
+    function startRequest(current) {
       var controller = new AbortController();
       current.request = controller;
       options.onPageStart();
+      return controller;
+    }
+
+    function ownsRequest(current, controller) {
+      return isCurrent(current) && current.request === controller;
+    }
+
+    async function loadPage(current) {
+      if (!isCurrent(current) || current.request) return;
+      var controller = startRequest(current);
       var loadingMore = current.cursor !== null;
       setFeedback(loadingMore ? "homework.list.loadingMore" : "homework.list.loading");
-      setAction(loadingMore || current.refresh ? "homework.list.more" : null, true);
+      setAction(loadingMore ? "homework.list.more" : null, true);
       cards.setAttribute("aria-busy", "true");
       try {
         var page = await options.loadPage(current.context.courseId, current.cursor, controller.signal);
-        if (!isCurrent(current) || current.request !== controller) return;
+        if (!ownsRequest(current, controller)) return;
+        if (loadingMore && page.homework_enabled && (!sameFields(current.counts, page.counts) ||
+          page.submissions.some(function (row) { return current.cards.has(row.submission_id); }))) {
+          // An older cursor can overlap reordered rows. Rebuild the loaded range from the start.
+          void refresh(false);
+          return;
+        }
         renderPage(current, page);
         options.onPage(current.context, page);
       } catch (error) {
-        if (!isCurrent(current) || current.request !== controller) return;
+        if (!ownsRequest(current, controller)) return;
         setFeedback(loadingMore ? "homework.list.moreError" : "homework.list.error");
         setAction("common.retry");
       } finally {
-        if (isCurrent(current) && current.request === controller) {
+        if (ownsRequest(current, controller)) {
           current.request = null;
           cards.removeAttribute("aria-busy");
+          if (current.refreshPending) void refresh(true);
         }
       }
     }
@@ -244,22 +297,81 @@
     function open(context) {
       stop();
       reset();
-      session = { context: context, cards: new Map(), cursor: null, request: null, refresh: false };
+      session = {
+        context: context, cards: new Map(), cursor: null, counts: null, request: null,
+        loadedPages: 0, needsRefresh: false, refreshing: false, refreshPending: false, loadMorePending: false
+      };
       void loadPage(session);
     }
 
-    function refresh() {
-      if (!session || !isCurrent(session)) return;
-      session.request?.abort();
-      session.request = null;
-      session.cursor = null;
-      session.refresh = true;
-      void loadPage(session);
+    async function refresh(silent, loadMore) {
+      var current = session;
+      if (!current || !isCurrent(current)) return;
+      if (silent && current.request) {
+        if (!current.refreshing) current.refreshPending = true;
+        return;
+      }
+      current.refreshPending = false;
+      current.request?.abort();
+      var controller = startRequest(current);
+      current.refreshing = true;
+      current.loadMorePending = current.loadMorePending || loadMore;
+      if (!silent) {
+        setFeedback("homework.list.loading");
+        setAction(current.cursor ? "homework.list.more" : null, true);
+        cards.setAttribute("aria-busy", "true");
+      }
+
+      var cursor = null;
+      var pages = 0;
+      var rows = new Map();
+      var lastPage;
+      var latestCounts;
+      try {
+        // Read fresh cursors for the entire range already on screen before changing the DOM.
+        do {
+          lastPage = await options.loadPage(current.context.courseId, cursor, controller.signal);
+          if (!ownsRequest(current, controller)) return;
+          var previousCounts = latestCounts;
+          latestCounts = lastPage.counts;
+          if (!lastPage.homework_enabled) break;
+          if ((previousCounts && !sameFields(previousCounts, latestCounts)) ||
+            lastPage.submissions.some(function (row) { return rows.has(row.submission_id); })) {
+            throw new Error("Homework list changed during refresh");
+          }
+          lastPage.submissions.forEach(function (row) { rows.set(row.submission_id, row); });
+          cursor = lastPage.next_cursor;
+          pages += 1;
+        } while (cursor && pages < current.loadedPages);
+
+        renderPage(current, Object.assign({}, lastPage, { submissions: Array.from(rows.values()) }), pages || 1);
+        current.needsRefresh = false;
+        options.onPage(current.context, lastPage);
+      } catch (error) {
+        if (!ownsRequest(current, controller)) return;
+        // Keep the visible pages and verify their cursors before the next pagination attempt.
+        current.needsRefresh = true;
+        if (lastPage) options.onPage(current.context, lastPage);
+        if (!silent || current.loadMorePending) {
+          setFeedback("homework.list.error");
+          setAction("common.retry");
+        }
+      } finally {
+        if (ownsRequest(current, controller)) {
+          var loadNext = current.loadMorePending && !current.needsRefresh && current.cursor !== null;
+          current.refreshing = false;
+          current.loadMorePending = false;
+          current.request = null;
+          if (!silent) cards.removeAttribute("aria-busy");
+          if (loadNext) void loadPage(current);
+        }
+      }
     }
 
     function updateUnread(submissionId, unread) {
       var entry = session?.cards.get(submissionId);
       if (!entry || entry.card.dataset.hasUnread === String(unread)) return false;
+      entry.row = Object.assign({}, entry.row, { has_unread: unread });
       entry.card.dataset.hasUnread = String(unread);
       entry.indicator.hidden = !unread;
       return true;
@@ -267,8 +379,7 @@
 
     return {
       open: open, stop: stop, reset: reset, refresh: refresh, updateUnread: updateUnread,
-      getCard: function (submissionId) { return session?.cards.get(submissionId)?.card; },
-      isLoading: function () { return Boolean(session?.request); }
+      getCard: function (submissionId) { return session?.cards.get(submissionId)?.card; }
     };
   }
 
