@@ -5,9 +5,18 @@
   var homeworkButton;
   var statusText;
   var sheet;
+  var sheetTitle;
+  var backButton;
   var closeButton;
+  var sheetContent;
+  var listRoot;
+  var detailRoot;
   var homeworkList;
+  var homeworkDetail;
   var homeworkListOptions;
+  var listPosition;
+  var selectedCard;
+  var afterClose;
   var availability = "loading";
   var scrollPosition;
   var closeTimer;
@@ -32,20 +41,35 @@
     sheet.innerHTML = [
       '<div class="student-homework-sheet__panel">',
       '<header class="student-homework-sheet__header">',
+      '<button class="student-homework-sheet__back" type="button" hidden></button>',
       '<h2 id="studentHomeworkSheetTitle"></h2>',
       '<button class="student-homework-sheet__close" type="button" autofocus>',
       '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg>',
       '</button>',
       '</header>',
-      '<div class="student-homework-sheet__content"></div>',
+      '<div class="student-homework-sheet__content"><div data-homework-list></div><div data-homework-detail hidden></div></div>',
       '</div>'
     ].join("");
+    sheetTitle = sheet.querySelector("h2");
+    backButton = sheet.querySelector(".student-homework-sheet__back");
     closeButton = sheet.querySelector(".student-homework-sheet__close");
-    sheet.querySelector("h2").textContent = t("homework.navigation.title");
-    homeworkList = window.StudentHomeworkList.create(
-      sheet.querySelector(".student-homework-sheet__content"),
-      Object.assign({ onContextChange: closeHomeworkSheet }, homeworkListOptions)
-    );
+    sheetContent = sheet.querySelector(".student-homework-sheet__content");
+    listRoot = sheet.querySelector("[data-homework-list]");
+    detailRoot = sheet.querySelector("[data-homework-detail]");
+    sheetTitle.textContent = t("homework.navigation.title");
+    homeworkList = window.StudentHomeworkList.create(listRoot, Object.assign({}, homeworkListOptions, {
+      onContextChange: closeHomeworkSheet,
+      onOpenSubmission: openHomeworkDetail
+    }));
+    homeworkDetail = window.StudentHomeworkDetail.create(detailRoot, Object.assign({}, homeworkListOptions, {
+      onResubmit: function (courseId, detail) {
+        afterClose = function () { homeworkListOptions.onResubmit(courseId, detail); };
+        closeHomeworkSheet();
+      }
+    }));
+    backButton.append(window.StudentHomeworkList.icon("back"));
+    backButton.setAttribute("aria-label", t("homework.detail.back"));
+    backButton.addEventListener("click", backToHomeworkList);
     closeButton.setAttribute("aria-label", t("common.close"));
     closeButton.addEventListener("click", closeHomeworkSheet);
     var pointerStartedOnBackdrop = false;
@@ -63,6 +87,35 @@
     document.body.appendChild(sheet);
   }
 
+  function showHomeworkList() {
+    sheetTitle.textContent = t("homework.navigation.title");
+    backButton.hidden = true;
+    detailRoot.hidden = true;
+    listRoot.hidden = false;
+  }
+
+  function openHomeworkDetail(submissionId, card) {
+    if (!sheet.open || closeTimer !== undefined) return;
+    if (!listRoot.hidden) listPosition = sheetContent.scrollTop;
+    selectedCard = card;
+    sheetTitle.textContent = t("homework.detail.title");
+    listRoot.hidden = true;
+    detailRoot.hidden = false;
+    backButton.hidden = false;
+    sheetContent.scrollTop = 0;
+    backButton.focus({ preventScroll: true });
+    void homeworkDetail.open(submissionId);
+  }
+
+  function backToHomeworkList() {
+    homeworkDetail.stop();
+    showHomeworkList();
+    if (selectedCard?.isConnected) selectedCard.focus({ preventScroll: true });
+    else closeButton.focus({ preventScroll: true });
+    sheetContent.scrollTop = listPosition;
+    selectedCard = undefined;
+  }
+
   function openHomeworkSheet() {
     if (availability !== "enabled" || document.body.matches(blockedScreens + ", .modal-open") ||
       document.querySelector(".nutrition-modal:not([hidden])")) return;
@@ -74,6 +127,8 @@
     document.body.style.setProperty("--student-nav-scroll-top", -scrollPosition.y + "px");
     document.documentElement.classList.add("student-homework-open");
     homeworkButton.setAttribute("aria-expanded", "true");
+    showHomeworkList();
+    sheetContent.scrollTop = 0;
     closeButton.focus({ preventScroll: true });
     homeworkList.open();
   }
@@ -82,6 +137,9 @@
     if (!scrollPosition || sheet.open) return;
     homeworkList.stop();
     homeworkList.reset();
+    homeworkDetail.stop();
+    showHomeworkList();
+    selectedCard = undefined;
     clearTimeout(closeTimer);
     closeTimer = undefined;
     sheet.classList.remove("is-closing");
@@ -93,11 +151,15 @@
     }
     window.scrollTo({ left: scrollPosition.x, top: scrollPosition.y, behavior: "instant" });
     scrollPosition = undefined;
+    var callback = afterClose;
+    afterClose = undefined;
+    callback?.();
   }
 
   function closeHomeworkSheet() {
     if (!sheet.open || closeTimer !== undefined) return;
     homeworkList.stop();
+    homeworkDetail.cancel();
     sheet.classList.add("is-closing");
     closeTimer = window.setTimeout(function () {
       sheet.close();
