@@ -212,7 +212,7 @@ async function testHomeworkNavigationBootstrap() {
     getTelegramInitData: () => telegram,
     isPreviewMode: () => false,
     getActiveCourseId: () => "course-test",
-    window: { StudentNavigation: { setHomeworkAvailability: (state) => states.push(state) } },
+    window: { StudentNavigation: { setInitialHomeworkSummary: (...args) => states.push(args) } },
     async requestStudentHomework(input) {
       requests.push(input);
       const response = responses.shift();
@@ -226,11 +226,12 @@ async function testHomeworkNavigationBootstrap() {
   for (const enabled of [true, false]) {
     requests = [];
     states = [];
-    responses = [{ homeworks, center_summary: { homework_enabled: enabled, unread_count: 24 } }];
+    const summary = { homework_enabled: enabled, unread_count: 24 };
+    responses = [{ homeworks, center_summary: summary }];
     assert.strictEqual(await context.fetchStudentHomeworks(), homeworks);
     assert.equal(requests.length, 1);
     assert.equal(requests[0].include_center_summary, true);
-    assert.deepStrictEqual(states, [enabled ? "enabled" : "disabled"]);
+    assert.deepStrictEqual(states, [["course-test", "signed", summary]]);
   }
 
   requests = [];
@@ -240,14 +241,14 @@ async function testHomeworkNavigationBootstrap() {
   assert.equal(requests.length, 2);
   assert.equal(requests[1].include_center_summary, undefined);
   assert.equal(requests[1].platform_auth_data, "signed");
-  assert.deepStrictEqual(states, ["error"]);
+  assert.deepStrictEqual(states, [["course-test", "signed", null]]);
 
   requests = [];
   states = [];
   responses = [{ homeworks }];
   assert.strictEqual(await context.fetchStudentHomeworks(), homeworks);
   assert.equal(requests.length, 1, "A valid legacy response can be used directly");
-  assert.deepStrictEqual(states, ["error"]);
+  assert.deepStrictEqual(states, [["course-test", "signed", undefined]]);
 
   requests = [];
   responses = [new Error("summary error"), new Error("legacy request failed")];
@@ -271,9 +272,10 @@ async function testHomeworkCenterTransport() {
   const end = js.indexOf("async function createStudentHomeworkUpload(", start);
   const calls = [];
   const controller = new AbortController();
+  let telegram = "signed";
   const context = {
     AbortController, setTimeout, clearTimeout, URL,
-    getTelegramInitData: () => "signed",
+    getTelegramInitData: () => telegram,
     isPreviewMode: () => false,
     getActiveCourseId: () => "course-test",
     getConfig: () => ({ supabaseUrl: "https://supabase.example/", supabaseAnonKey: "anon" }),
@@ -286,8 +288,8 @@ async function testHomeworkCenterTransport() {
   const cursor = { submission_id: "0123", has_unread: false, last_activity_at: "2026-12-10T10:00:00.123456Z" };
   const page = {
     ok: true, homework_enabled: true,
-    counts: { total: 34, pending_review: 3, accepted: 28, revision_requested: 3 },
-    submissions: [{ submission_id: "0123" }],
+    counts: { total: 34, pending_review: 3, accepted: 28, revision_requested: 3, unread: 4 },
+    submissions: [{ submission_id: "0123", has_unread: true }],
     next_cursor: cursor,
   };
   let result = { ok: true, json: async () => page };
@@ -324,6 +326,26 @@ async function testHomeworkCenterTransport() {
   await assert.rejects(context.fetchStudentHomeworkDetail("course-test", "0123", controller.signal), /Invalid homework detail/);
   result = { ok: false, status: 404 };
   await assert.rejects(context.fetchStudentHomeworkDetail("course-test", "0123", controller.signal), { status: 404 });
+
+  const summary = { ok: true, homework_enabled: true, unread_count: 101 };
+  result = { ok: true, json: async () => summary };
+  assert.strictEqual(await context.fetchStudentHomeworkSummary("course-test", controller.signal), summary);
+  assert.equal(JSON.parse(calls.at(-1).body).action, "summary");
+  result = { ok: true, json: async () => ({ ...summary, unread_count: null }) };
+  await assert.rejects(context.fetchStudentHomeworkSummary("course-test", controller.signal), /Invalid homework summary/);
+
+  const shownVersion = "9007199254740999";
+  const read = { ok: true, submission_id: "0123", review_version: "9007199254741000", seen_review_version: shownVersion, has_unread: true };
+  result = { ok: true, json: async () => read };
+  assert.strictEqual(await context.markStudentHomeworkRead("course-test", "0123", shownVersion, controller.signal), read);
+  assert.deepStrictEqual(JSON.parse(calls.at(-1).body), {
+    action: "mark_read", submission_id: "0123", seen_review_version: shownVersion, course_id: "course-test",
+    platform: "telegram", platform_auth_data: "signed"
+  });
+  await assert.rejects(context.markStudentHomeworkRead("course-test", "other-id", shownVersion, controller.signal), /Invalid homework read/);
+  result = { ok: true, json: async () => { telegram = "new-session"; return read; } };
+  await assert.rejects(context.markStudentHomeworkRead("course-test", "0123", shownVersion, controller.signal), /Invalid homework center/);
+  telegram = "signed";
   result = { ok: true, json: async () => ({
     ok: true, attachment: { id: "file-1", url: "https://storage.example/path?signature=fake", expires_in: 300 },
   }) };
@@ -346,6 +368,64 @@ async function testHomeworkCenterTransport() {
 }
 
 testHomeworkCenterTransport().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+
+async function testHomeworkReadOrdering() {
+  const { runInNewContext } = require("node:vm");
+  const source = fs.readFileSync("student-navigation.js", "utf8");
+  const context = { window: {}, document: { hidden: true } };
+  const exposed = source.replace("  window.StudentNavigation =", `
+  window.testReviewDisplayed = function (current, options, list) {
+    homeworkContext = current;
+    homeworkListOptions = options;
+    homeworkList = list;
+    return function (detail) { return reviewDisplayed(current, detail); };
+  };
+  window.StudentNavigation =`);
+  assert.notEqual(exposed, source);
+  runInNewContext(exposed, context);
+  const current = {
+    courseId: "course-test", authData: "signed", controller: new AbortController(),
+    readStates: new Map(), marks: new Map()
+  };
+  const requests = [];
+  const changes = [];
+  let authData = current.authData;
+  const showReview = context.window.testReviewDisplayed(current, {
+    getCourseId: () => current.courseId,
+    getAuthData: () => authData,
+    markRead: (courseId, id, version, signal) => new Promise((resolve) => {
+      requests.push({ courseId, id, version, signal, resolve });
+    })
+  }, { updateUnread: (id, unread) => { changes.push([id, unread]); } });
+  const oldVersion = "9007199254740999";
+  const newVersion = "9007199254741000";
+  const older = { submission_id: "work", review_version: oldVersion, seen_review_version: "0", has_unread: true };
+  const newer = { ...older, review_version: newVersion };
+  const oldResponse = showReview(older);
+  const duplicate = showReview(older);
+  assert.equal(requests.length, 1);
+  const newResponse = showReview(newer);
+  assert.deepStrictEqual(requests.map((request) => request.version), [oldVersion, newVersion]);
+
+  requests[1].resolve({ ...newer, has_unread: false, seen_review_version: newVersion });
+  assert.equal((await newResponse).has_unread, false);
+  requests[0].resolve({ ...newer, has_unread: true, seen_review_version: oldVersion });
+  assert.equal((await oldResponse).has_unread, false);
+  assert.equal((await duplicate).seen_review_version, newVersion);
+  assert(changes.length > 0);
+  assert(changes.every(([id, unread]) => id === "work" && unread === false));
+  assert.equal(current.marks.size, 0);
+
+  authData = "other-session";
+  assert.equal(await showReview({ ...newer, submission_id: "different-work" }), undefined);
+  assert.equal(requests.length, 2);
+  console.log("Homework read acknowledgements are deduplicated and applied without regressing across versions or sessions");
+}
+
+testHomeworkReadOrdering().catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });

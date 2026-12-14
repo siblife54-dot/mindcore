@@ -2552,6 +2552,11 @@ body.student-navigation-visible {
   padding-bottom: calc(30px + var(--student-nav-height) + var(--student-nav-fab-rise) + var(--student-safe-bottom));
 }
 
+body {
+  --notification-bg: var(--text);
+  --notification-text: var(--bg);
+}
+
 .student-navigation {
   --student-nav-icon-ink: var(--button-text, var(--text));
   position: fixed;
@@ -2602,6 +2607,7 @@ body .student-homework-sheet .student-homework-sheet__close {
 }
 
 body .student-navigation .student-navigation__button {
+  position: relative;
   display: grid;
   place-items: center;
   align-self: flex-start;
@@ -2624,6 +2630,30 @@ body .student-navigation .student-navigation__button {
   background: var(--accent);
   color: var(--student-nav-icon-ink);
   box-shadow: 0 3px 8px color-mix(in srgb, var(--text) 20%, transparent);
+}
+
+.student-navigation__badge {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: calc(50% + var(--student-nav-fab-size) / 2 - 6px);
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-width: 18px;
+  min-height: 18px;
+  padding-inline: 4px;
+  border: 1px solid var(--card);
+  border-radius: 999px;
+  background: var(--notification-bg);
+  color: var(--notification-text);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.student-navigation__badge[hidden],
+.student-homework-unread[hidden] {
+  display: none;
 }
 
 body .student-navigation .student-navigation__button:disabled {
@@ -2801,6 +2831,25 @@ body .student-homework-sheet button.student-homework-list__card {
   border-radius: var(--radius-md);
   background: var(--card);
   color: var(--text);
+}
+
+body .student-homework-sheet .student-homework-list__card[data-has-unread="true"] {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--card));
+}
+
+.student-homework-unread {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  background: var(--notification-bg);
+  vertical-align: 0.08em;
+}
+
+.student-homework-detail__heading > .student-homework-unread {
+  margin-inline-start: 8px;
 }
 
 body .student-homework-sheet button.student-homework-list__card {

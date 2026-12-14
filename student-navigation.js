@@ -4,6 +4,7 @@
   var navigation;
   var homeworkButton;
   var statusText;
+  var unreadBadge;
   var sheet;
   var sheetTitle;
   var backButton;
@@ -15,21 +16,165 @@
   var homeworkDetail;
   var homeworkListOptions;
   var listPosition;
-  var selectedCard;
+  var selectedSubmissionId;
   var afterClose;
   var availability = "loading";
+  var unreadCount = null;
+  var initialSummary;
+  var homeworkContext;
+  var backgroundRefreshInterval = 30000;
   var scrollPosition;
   var closeTimer;
   var blockedScreens = ".mindcore-startup-open, .mindcore-agreement-open, .dashboard-course-content-blocked";
   var telegramEvents = ["viewportChanged", "safeAreaChanged", "contentSafeAreaChanged"];
-  var t = function (key) { return window.MindCoreI18n.t(key); };
+  var t = function (key, values) { return window.MindCoreI18n.t(key, values); };
 
-  function updateAvailability(state) {
-    availability = state;
-    if (!homeworkButton) return;
-    homeworkButton.disabled = state !== "enabled";
-    homeworkButton.dataset.availability = state;
-    statusText.textContent = state === "enabled" ? "" : t("homework.navigation." + state);
+  function renderHomeworkIndicator() {
+    homeworkButton.disabled = availability !== "enabled";
+    homeworkButton.dataset.availability = availability;
+    var hasUnread = availability === "enabled" && unreadCount > 0;
+    unreadBadge.hidden = !hasUnread;
+    unreadBadge.textContent = hasUnread ? (unreadCount > 99 ? "99+" : String(unreadCount)) : "";
+    statusText.textContent = hasUnread ? t("homework.unread.count", { count: unreadCount }) :
+      availability === "enabled" ? "" : t("homework.navigation." + availability);
+  }
+
+  function setInitialHomeworkSummary(courseId, authData, summary) {
+    if (!navigation) initialSummary = { courseId: courseId, authData: authData, summary: summary };
+  }
+
+  function isContext(current) {
+    return current && current === homeworkContext && current.courseId === homeworkListOptions.getCourseId() &&
+      current.authData === homeworkListOptions.getAuthData();
+  }
+
+  function cancelSummary(current) {
+    current?.summaryRequest?.abort();
+    if (current) current.summaryRequest = null;
+  }
+
+  function syncHomeworkContext() {
+    if (homeworkContext && isContext(homeworkContext)) return homeworkContext;
+    var previous = homeworkContext;
+    previous?.controller.abort();
+    cancelSummary(previous);
+    var current = {
+      courseId: homeworkListOptions.getCourseId(), authData: homeworkListOptions.getAuthData(),
+      controller: new AbortController(), summaryRequest: null, needsRefresh: false,
+      refreshOnResume: false,
+      lastBackgroundRefresh: -Infinity, readStates: new Map(), marks: new Map()
+    };
+    homeworkContext = current;
+    unreadCount = null;
+    availability = current.authData ? "error" : "unavailable";
+    if (current.authData && initialSummary?.courseId === current.courseId && initialSummary.authData === current.authData) {
+      applySummary(current, initialSummary.summary);
+      if (unreadCount !== null) current.lastBackgroundRefresh = Date.now();
+    }
+    initialSummary = undefined;
+    renderHomeworkIndicator();
+    if (sheet?.open) {
+      afterClose = undefined;
+      sheet.close();
+      restorePage();
+    }
+    return current;
+  }
+
+  function applySummary(current, summary) {
+    if (typeof summary?.homework_enabled !== "boolean") return;
+    availability = summary.homework_enabled ? "enabled" : "disabled";
+    if (!summary.homework_enabled) {
+      unreadCount = null;
+      current.needsRefresh = false;
+      current.refreshOnResume = false;
+    } else if (Number.isSafeInteger(summary.unread_count) && summary.unread_count >= 0) {
+      unreadCount = summary.unread_count;
+      current.needsRefresh = false;
+      current.refreshOnResume = false;
+    }
+    renderHomeworkIndicator();
+  }
+
+  async function refreshSummary(current) {
+    if (current.summaryRequest) return;
+    var request = new AbortController();
+    current.summaryRequest = request;
+    try {
+      var summary = await homeworkListOptions.loadSummary(current.courseId, request.signal);
+      if (isContext(current) && current.summaryRequest === request) applySummary(current, summary);
+    } catch (error) {
+      // Keep the last confirmed value until the next eligible refresh.
+    } finally {
+      if (current.summaryRequest === request) current.summaryRequest = null;
+      if (!isContext(current)) syncHomeworkContext();
+    }
+  }
+
+  function refreshAfterChange(current) {
+    if (availability === "disabled") return;
+    current.needsRefresh = true;
+    cancelSummary(current);
+    if (sheet?.open && closeTimer === undefined) homeworkList.refresh();
+    else if (document.hidden) current.refreshOnResume = true;
+    else void refreshSummary(current);
+  }
+
+  function refreshOnReturn() {
+    var current = syncHomeworkContext();
+    if (document.hidden || navigation.hidden || !current.authData || availability === "disabled" ||
+      current.summaryRequest || (sheet?.open && (closeTimer !== undefined || homeworkList.isLoading()))) return;
+    var now = Date.now();
+    if (!current.refreshOnResume && now - current.lastBackgroundRefresh < backgroundRefreshInterval) return;
+    current.refreshOnResume = false;
+    current.lastBackgroundRefresh = now;
+    if (sheet?.open) homeworkList.refresh();
+    else void refreshSummary(current);
+  }
+
+  function homeworkChanged(courseId, authData) {
+    if (!navigation) return;
+    var current = syncHomeworkContext();
+    if (current.authData && current.courseId === courseId && current.authData === authData && availability !== "disabled") {
+      refreshAfterChange(current);
+    }
+  }
+
+  function rememberReadState(current, state) {
+    var previous = current.readStates.get(state.submission_id);
+    // Versions are monotonic on the server, including across devices.
+    if (previous && (BigInt(state.review_version) < BigInt(previous.review_version) ||
+      BigInt(state.seen_review_version) < BigInt(previous.seen_review_version))) return previous;
+    var confirmed = {
+      review_version: state.review_version, seen_review_version: state.seen_review_version, has_unread: state.has_unread
+    };
+    current.readStates.set(state.submission_id, confirmed);
+    return confirmed;
+  }
+
+  async function reviewDisplayed(current, detail) {
+    if (!isContext(current)) return;
+    var confirmed = rememberReadState(current, detail);
+    if (!detail.has_unread || BigInt(confirmed.seen_review_version) >= BigInt(detail.review_version)) {
+      if (homeworkList.updateUnread(detail.submission_id, confirmed.has_unread)) refreshAfterChange(current);
+      return confirmed;
+    }
+    var key = detail.submission_id + ":" + detail.review_version;
+    if (!current.marks.has(key)) {
+      var pending = homeworkListOptions.markRead(current.courseId, detail.submission_id, detail.review_version, current.controller.signal)
+        .then(function (result) {
+          if (!isContext(current)) return;
+          var updated = rememberReadState(current, result);
+          homeworkList.updateUnread(detail.submission_id, updated.has_unread);
+          refreshAfterChange(current);
+          return updated;
+        }).finally(function () {
+          current.marks.delete(key);
+          if (!isContext(current)) syncHomeworkContext();
+        });
+      current.marks.set(key, pending);
+    }
+    return current.marks.get(key);
   }
 
   function createHomeworkSheet() {
@@ -58,10 +203,19 @@
     detailRoot = sheet.querySelector("[data-homework-detail]");
     sheetTitle.textContent = t("homework.navigation.title");
     homeworkList = window.StudentHomeworkList.create(listRoot, Object.assign({}, homeworkListOptions, {
-      onContextChange: closeHomeworkSheet,
+      isContext: isContext,
+      onContextChange: syncHomeworkContext,
+      onPageStart: function () { cancelSummary(homeworkContext); },
+      onPage: function (current, page) {
+        applySummary(current, { homework_enabled: page.homework_enabled, unread_count: page.counts.unread });
+      },
+      preservePosition: replaceHomeworkCards,
       onOpenSubmission: openHomeworkDetail
     }));
     homeworkDetail = window.StudentHomeworkDetail.create(detailRoot, Object.assign({}, homeworkListOptions, {
+      isContext: isContext,
+      onContextChange: syncHomeworkContext,
+      reviewDisplayed: reviewDisplayed,
       onResubmit: function (courseId, detail) {
         afterClose = function () { homeworkListOptions.onResubmit(courseId, detail); };
         closeHomeworkSheet();
@@ -94,29 +248,48 @@
     listRoot.hidden = false;
   }
 
-  function openHomeworkDetail(submissionId, card) {
+  function openHomeworkDetail(submissionId) {
     if (!sheet.open || closeTimer !== undefined) return;
     if (!listRoot.hidden) listPosition = sheetContent.scrollTop;
-    selectedCard = card;
+    selectedSubmissionId = submissionId;
     sheetTitle.textContent = t("homework.detail.title");
     listRoot.hidden = true;
     detailRoot.hidden = false;
     backButton.hidden = false;
     sheetContent.scrollTop = 0;
     backButton.focus({ preventScroll: true });
-    void homeworkDetail.open(submissionId);
+    void homeworkDetail.open(homeworkContext, submissionId);
   }
 
   function backToHomeworkList() {
     homeworkDetail.stop();
     showHomeworkList();
-    if (selectedCard?.isConnected) selectedCard.focus({ preventScroll: true });
+    var selectedCard = homeworkList.getCard(selectedSubmissionId);
+    if (selectedCard) selectedCard.focus({ preventScroll: true });
     else closeButton.focus({ preventScroll: true });
     sheetContent.scrollTop = listPosition;
-    selectedCard = undefined;
+    selectedSubmissionId = undefined;
+  }
+
+  function replaceHomeworkCards(replace) {
+    if (listRoot.hidden) {
+      replace();
+      return;
+    }
+    var top = sheetContent.getBoundingClientRect().top;
+    var cards = Array.from(listRoot.querySelectorAll("[data-submission-id]"));
+    var anchor = cards.find(function (card) { return card.getBoundingClientRect().bottom > top; });
+    var offset = anchor?.getBoundingClientRect().top;
+    var focusedId = document.activeElement?.dataset.submissionId;
+    var previousScroll = sheetContent.scrollTop;
+    replace();
+    var newAnchor = homeworkList.getCard(anchor?.dataset.submissionId);
+    sheetContent.scrollTop = newAnchor ? sheetContent.scrollTop + newAnchor.getBoundingClientRect().top - offset : previousScroll;
+    if (focusedId) (homeworkList.getCard(focusedId) || closeButton).focus({ preventScroll: true });
   }
 
   function openHomeworkSheet() {
+    var current = syncHomeworkContext();
     if (availability !== "enabled" || document.body.matches(blockedScreens + ", .modal-open") ||
       document.querySelector(".nutrition-modal:not([hidden])")) return;
     if (!sheet) createHomeworkSheet();
@@ -130,7 +303,7 @@
     showHomeworkList();
     sheetContent.scrollTop = 0;
     closeButton.focus({ preventScroll: true });
-    homeworkList.open();
+    homeworkList.open(current);
   }
 
   function restorePage() {
@@ -139,7 +312,7 @@
     homeworkList.reset();
     homeworkDetail.stop();
     showHomeworkList();
-    selectedCard = undefined;
+    selectedSubmissionId = undefined;
     clearTimeout(closeTimer);
     closeTimer = undefined;
     sheet.classList.remove("is-closing");
@@ -154,6 +327,10 @@
     var callback = afterClose;
     afterClose = undefined;
     callback?.();
+    if (isContext(homeworkContext) && homeworkContext.needsRefresh && availability !== "disabled") {
+      if (document.hidden) homeworkContext.refreshOnResume = true;
+      else void refreshSummary(homeworkContext);
+    }
   }
 
   function closeHomeworkSheet() {
@@ -232,14 +409,23 @@
     statusText = document.createElement("span");
     statusText.id = "studentHomeworkNavigationStatus";
     statusText.hidden = true;
+    unreadBadge = document.createElement("span");
+    unreadBadge.className = "student-navigation__badge";
+    unreadBadge.setAttribute("aria-hidden", "true");
+    unreadBadge.hidden = true;
+    homeworkButton.appendChild(unreadBadge);
     navigation.appendChild(statusText);
     document.body.appendChild(navigation);
 
-    updateAvailability(availability);
+    syncHomeworkContext();
     syncVisibility();
     new MutationObserver(syncVisibility).observe(document.body, { attributes: true, attributeFilter: ["class"] });
     trackViewport();
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    window.addEventListener("pageshow", function (event) { if (event.persisted) refreshOnReturn(); });
+    window.addEventListener("popstate", refreshOnReturn);
+    window.CourseAppPlatform?.getTelegramWebApp?.()?.onEvent?.("activated", refreshOnReturn);
   }
 
-  window.StudentNavigation = { show: show, setHomeworkAvailability: updateAvailability };
+  window.StudentNavigation = { show: show, setInitialHomeworkSummary: setInitialHomeworkSummary, homeworkChanged: homeworkChanged };
 })();

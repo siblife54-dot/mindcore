@@ -72,6 +72,14 @@
     return typeof title === "string" && title.trim() && comparable(title) !== comparable(other);
   }
 
+  function unreadIndicator(t, unread) {
+    var indicator = element("span", "student-homework-unread");
+    indicator.setAttribute("role", "img");
+    indicator.setAttribute("aria-label", t("homework.unread.update"));
+    indicator.hidden = !unread;
+    return indicator;
+  }
+
   function create(root, options) {
     var i18n = window.MindCoreI18n;
     var t = i18n.t;
@@ -122,7 +130,7 @@
 
     function isCurrent(current) {
       if (session !== current) return false;
-      if (current.courseId === options.getCourseId()) return true;
+      if (options.isContext(current.context)) return true;
       stop();
       reset();
       options.onContextChange();
@@ -132,18 +140,22 @@
     function createCard(row) {
       var item = element("li");
       var card = element(options.onOpenSubmission ? "button" : "article", "student-homework-list__card");
+      var unread = row.has_unread === true;
       card.dataset.submissionId = row.submission_id;
-      card.dataset.hasUnread = String(row.has_unread === true);
+      card.dataset.hasUnread = String(unread);
       if (options.onOpenSubmission) {
         card.type = "button";
         card.addEventListener("click", function () {
-          if (session && isCurrent(session)) options.onOpenSubmission(row.submission_id, card);
+          if (session && isCurrent(session)) options.onOpenSubmission(row.submission_id);
         });
       }
 
       var body = element("span", "student-homework-list__card-body");
       var lesson = typeof row.lesson_title === "string" && row.lesson_title.trim() ? row.lesson_title : t("lesson.title");
-      body.append(element("span", "student-homework-list__lesson", lesson));
+      var heading = element("span", "student-homework-list__lesson", lesson);
+      var indicator = unreadIndicator(t, unread);
+      heading.prepend(indicator);
+      body.append(heading);
       if (distinctTitle(row.homework_title, lesson, i18n.getLanguage())) {
         body.append(element("span", "student-homework-list__title", row.homework_title));
       }
@@ -161,14 +173,15 @@
       arrow.classList.add("student-homework-list__arrow");
       card.append(body, arrow);
       item.append(card);
-      return item;
+      return { item: item, card: card, indicator: indicator };
     }
 
     function renderPage(current, page) {
       if (!page.homework_enabled) {
         reset();
         current.cursor = null;
-        current.seenIds.clear();
+        current.cards.clear();
+        current.refresh = false;
         setFeedback("homework.navigation.disabled");
         return;
       }
@@ -176,16 +189,23 @@
         countNodes[index].textContent = String(page.counts[key]);
       });
       summary.hidden = false;
+      if (current.refresh) current.cards.clear();
       var fragment = document.createDocumentFragment();
       page.submissions.forEach(function (row) {
-        if (current.seenIds.has(row.submission_id)) return;
-        fragment.append(createCard(row));
-        current.seenIds.add(row.submission_id);
+        if (current.cards.has(row.submission_id)) return;
+        var entry = createCard(row);
+        fragment.append(entry.item);
+        current.cards.set(row.submission_id, entry);
       });
-      cards.append(fragment);
+      if (current.refresh) {
+        options.preservePosition(function () { cards.replaceChildren(fragment); });
+        current.refresh = false;
+      } else {
+        cards.append(fragment);
+      }
       current.cursor = page.next_cursor;
       setAction(current.cursor ? "homework.list.more" : null);
-      if (!current.seenIds.size) setFeedback("homework.list.empty");
+      if (!current.cards.size) setFeedback("homework.list.empty");
       else setFeedback();
     }
 
@@ -193,21 +213,25 @@
       if (!isCurrent(current) || current.request) return;
       var controller = new AbortController();
       current.request = controller;
+      options.onPageStart();
       var loadingMore = current.cursor !== null;
       setFeedback(loadingMore ? "homework.list.loadingMore" : "homework.list.loading");
-      setAction(loadingMore ? "homework.list.more" : null, true);
+      setAction(loadingMore || current.refresh ? "homework.list.more" : null, true);
       cards.setAttribute("aria-busy", "true");
       try {
-        var page = await options.loadPage(current.courseId, current.cursor, controller.signal);
-        if (!isCurrent(current)) return;
+        var page = await options.loadPage(current.context.courseId, current.cursor, controller.signal);
+        if (!isCurrent(current) || current.request !== controller) return;
         renderPage(current, page);
+        options.onPage(current.context, page);
       } catch (error) {
-        if (!isCurrent(current)) return;
+        if (!isCurrent(current) || current.request !== controller) return;
         setFeedback(loadingMore ? "homework.list.moreError" : "homework.list.error");
         setAction("common.retry");
       } finally {
-        current.request = null;
-        if (isCurrent(current)) cards.removeAttribute("aria-busy");
+        if (isCurrent(current) && current.request === controller) {
+          current.request = null;
+          cards.removeAttribute("aria-busy");
+        }
       }
     }
 
@@ -217,14 +241,35 @@
       previous?.request?.abort();
     }
 
-    function open() {
+    function open(context) {
       stop();
       reset();
-      session = { courseId: options.getCourseId(), seenIds: new Set(), cursor: null, request: null };
+      session = { context: context, cards: new Map(), cursor: null, request: null, refresh: false };
       void loadPage(session);
     }
 
-    return { open: open, stop: stop, reset: reset };
+    function refresh() {
+      if (!session || !isCurrent(session)) return;
+      session.request?.abort();
+      session.request = null;
+      session.cursor = null;
+      session.refresh = true;
+      void loadPage(session);
+    }
+
+    function updateUnread(submissionId, unread) {
+      var entry = session?.cards.get(submissionId);
+      if (!entry || entry.card.dataset.hasUnread === String(unread)) return false;
+      entry.card.dataset.hasUnread = String(unread);
+      entry.indicator.hidden = !unread;
+      return true;
+    }
+
+    return {
+      open: open, stop: stop, reset: reset, refresh: refresh, updateUnread: updateUnread,
+      getCard: function (submissionId) { return session?.cards.get(submissionId)?.card; },
+      isLoading: function () { return Boolean(session?.request); }
+    };
   }
 
   window.StudentHomeworkList = {
@@ -232,6 +277,7 @@
     element: element,
     icon: icon,
     statusBadge: statusBadge,
-    distinctTitle: distinctTitle
+    distinctTitle: distinctTitle,
+    unreadIndicator: unreadIndicator
   };
 })();
