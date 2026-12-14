@@ -7,7 +7,11 @@
     accepted: '<circle cx="8" cy="8" r="6"/><path d="m5.5 8 1.6 1.6 3.4-3.4"/>',
     revision_requested: '<path d="M3 8a5 5 0 1 1 2 4m-2-7v3h3"/>',
     comment: '<path d="M13.5 7a4.5 4.5 0 0 1-4.5 4.5H6l-3.5 2V7A4.5 4.5 0 0 1 7 2.5h2A4.5 4.5 0 0 1 13.5 7Z"/>',
-    arrow: '<path d="m6 4 4 4-4 4"/>'
+    arrow: '<path d="m6 4 4 4-4 4"/>',
+    back: '<path d="M13 8H3m4-4L3 8l4 4"/>',
+    image: '<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><circle cx="6" cy="6" r="1"/><path d="m3 11 3-2 2 1 3-3 2 2"/>',
+    video: '<rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="m7 6 3 2-3 2z"/>',
+    file: '<path d="M5 2.5h4l3 3V13a.5.5 0 0 1-.5.5h-7A.5.5 0 0 1 4 13V3.5a1 1 0 0 1 1-1Zm4 0V6h3M6 9h4m-4 2h4"/>'
   };
 
   function element(tag, className, label) {
@@ -36,6 +40,36 @@
     }
     svg.innerHTML = icons[name];
     return svg;
+  }
+
+  function statusLabel(row, t) {
+    switch (row.status) {
+      case "pending_review":
+        return t(row.latest_attempt_number > 1 ? "homework.list.repeatReview" : "homework.pending");
+      case "accepted":
+        return t("homework.accepted");
+      case "revision_requested":
+        return t("homework.revision");
+      default:
+        return t("homework.unavailable");
+    }
+  }
+
+  function statusBadge(row, t) {
+    var status = element("span", "student-homework-list__status");
+    if (["pending_review", "accepted", "revision_requested"].includes(row.status)) {
+      status.dataset.status = row.status;
+      status.append(icon(row.status));
+    }
+    status.append(statusLabel(row, t));
+    return status;
+  }
+
+  function distinctTitle(title, other, language) {
+    function comparable(value) {
+      return value.trim().replace(/\s+/g, " ").toLocaleLowerCase(language);
+    }
+    return typeof title === "string" && title.trim() && comparable(title) !== comparable(other);
   }
 
   function create(root, options) {
@@ -95,23 +129,6 @@
       return false;
     }
 
-    function statusLabel(row) {
-      switch (row.status) {
-        case "pending_review":
-          return t(row.latest_attempt_number > 1 ? "homework.list.repeatReview" : "homework.pending");
-        case "accepted":
-          return t("homework.accepted");
-        case "revision_requested":
-          return t("homework.revision");
-        default:
-          return t("homework.unavailable");
-      }
-    }
-
-    function comparableTitle(title) {
-      return title.trim().replace(/\s+/g, " ").toLocaleLowerCase(i18n.getLanguage());
-    }
-
     function createCard(row) {
       var item = element("li");
       var card = element(options.onOpenSubmission ? "button" : "article", "student-homework-list__card");
@@ -120,26 +137,19 @@
       if (options.onOpenSubmission) {
         card.type = "button";
         card.addEventListener("click", function () {
-          if (session && isCurrent(session)) options.onOpenSubmission(row.submission_id);
+          if (session && isCurrent(session)) options.onOpenSubmission(row.submission_id, card);
         });
       }
 
-      var body = element("div", "student-homework-list__card-body");
+      var body = element("span", "student-homework-list__card-body");
       var lesson = typeof row.lesson_title === "string" && row.lesson_title.trim() ? row.lesson_title : t("lesson.title");
-      body.append(element("p", "student-homework-list__lesson", lesson));
-      if (typeof row.homework_title === "string" && row.homework_title.trim() &&
-        comparableTitle(row.homework_title) !== comparableTitle(lesson)) {
-        body.append(element("p", "student-homework-list__title", row.homework_title));
+      body.append(element("span", "student-homework-list__lesson", lesson));
+      if (distinctTitle(row.homework_title, lesson, i18n.getLanguage())) {
+        body.append(element("span", "student-homework-list__title", row.homework_title));
       }
 
-      var meta = element("div", "student-homework-list__meta");
-      var status = element("span", "student-homework-list__status");
-      if (["pending_review", "accepted", "revision_requested"].includes(row.status)) {
-        status.dataset.status = row.status;
-        status.append(icon(row.status));
-      }
-      status.append(statusLabel(row));
-      meta.append(status);
+      var meta = element("span", "student-homework-list__meta");
+      meta.append(statusBadge(row, t));
       if (row.last_activity_at) {
         var date = element("time", "", i18n.formatDate(row.last_activity_at));
         date.dateTime = row.last_activity_at;
@@ -184,21 +194,18 @@
       var controller = new AbortController();
       current.request = controller;
       var loadingMore = current.cursor !== null;
-      var timeout = window.setTimeout(function () { controller.abort(); }, 8000);
       setFeedback(loadingMore ? "homework.list.loadingMore" : "homework.list.loading");
       setAction(loadingMore ? "homework.list.more" : null, true);
       cards.setAttribute("aria-busy", "true");
       try {
         var page = await options.loadPage(current.courseId, current.cursor, controller.signal);
         if (!isCurrent(current)) return;
-        if (controller.signal.aborted) throw new Error("Homework list request timed out");
         renderPage(current, page);
       } catch (error) {
         if (!isCurrent(current)) return;
         setFeedback(loadingMore ? "homework.list.moreError" : "homework.list.error");
         setAction("common.retry");
       } finally {
-        window.clearTimeout(timeout);
         current.request = null;
         if (isCurrent(current)) cards.removeAttribute("aria-busy");
       }
@@ -220,5 +227,11 @@
     return { open: open, stop: stop, reset: reset };
   }
 
-  window.StudentHomeworkList = { create: create };
+  window.StudentHomeworkList = {
+    create: create,
+    element: element,
+    icon: icon,
+    statusBadge: statusBadge,
+    distinctTitle: distinctTitle
+  };
 })();

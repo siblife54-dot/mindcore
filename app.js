@@ -2564,27 +2564,47 @@
     };
   }
 
-  async function fetchStudentHomeworkList(courseId, cursor, signal) {
+  async function requestStudentHomeworkCenter(endpoint, courseId, fields, signal) {
     var telegramInitData = getTelegramInitData();
     if (isPreviewMode() || !telegramInitData || courseId !== getActiveCourseId()) {
-      throw new Error("Homework list context unavailable");
+      throw new Error("Homework center context unavailable");
     }
 
-    var response = await fetch(String(getConfig().supabaseUrl || "").replace(/\/$/, "") + "/functions/v1/get-student-homework-center", {
-      method: "POST",
-      headers: getStudentHomeworkHeaders(),
-      body: JSON.stringify({
-        course_id: courseId,
-        platform: "telegram",
-        platform_auth_data: telegramInitData,
-        action: "list",
-        cursor: cursor
-      }),
-      signal: signal
-    });
-    if (!response.ok) throw new Error("Homework list request failed (HTTP " + response.status + ")");
-    var page = await response.json();
-    if (page?.ok !== true || typeof page.homework_enabled !== "boolean" || !Array.isArray(page.submissions) ||
+    var controller = new AbortController();
+    var abort = function () { controller.abort(); };
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+    var timeout = setTimeout(abort, 8000);
+    try {
+      var response = await fetch(String(getConfig().supabaseUrl || "").replace(/\/$/, "") + "/functions/v1/" + endpoint, {
+        method: "POST",
+        headers: getStudentHomeworkHeaders(),
+        body: JSON.stringify(Object.assign({
+          course_id: courseId,
+          platform: "telegram",
+          platform_auth_data: telegramInitData
+        }, fields)),
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        var error = new Error("Homework center request failed (HTTP " + response.status + ")");
+        error.status = response.status;
+        throw error;
+      }
+      var payload = await response.json();
+      if (payload?.ok !== true) throw new Error("Invalid homework center response");
+      return payload;
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", abort);
+    }
+  }
+
+  async function fetchStudentHomeworkList(courseId, cursor, signal) {
+    var page = await requestStudentHomeworkCenter("get-student-homework-center", courseId, {
+      action: "list", cursor: cursor
+    }, signal);
+    if (typeof page.homework_enabled !== "boolean" || !Array.isArray(page.submissions) ||
       !page.submissions.every(function (row) { return row && typeof row.submission_id === "string" && row.submission_id; }) ||
       !["total", "pending_review", "accepted", "revision_requested"].every(function (key) {
         return Number.isInteger(page.counts?.[key]) && page.counts[key] >= 0;
@@ -2594,6 +2614,57 @@
       throw new Error("Invalid homework list response");
     }
     return page;
+  }
+
+  async function fetchStudentHomeworkDetail(courseId, submissionId, signal) {
+    var detail = await requestStudentHomeworkCenter("get-student-homework-center", courseId, {
+      action: "detail", submission_id: submissionId
+    }, signal);
+    if (detail.submission_id !== submissionId || !detail.lesson || !detail.homework ||
+      !Array.isArray(detail.attempts) || !detail.attempts.every(function (attempt) {
+        return attempt && Number.isInteger(attempt.attempt_number) && Array.isArray(attempt.attachments) &&
+          attempt.attachments.every(function (file) { return file && typeof file.id === "string" && file.id; });
+      }) ||
+      ![detail.review_version, detail.seen_review_version].every(function (version) {
+        return typeof version === "string" && /^\d+$/.test(version);
+      }) || typeof detail.has_unread !== "boolean") {
+      throw new Error("Invalid homework detail response");
+    }
+    return detail;
+  }
+
+  async function fetchStudentHomeworkAttachment(courseId, attachmentId, signal) {
+    var { attachment } = await requestStudentHomeworkCenter("get-student-homework-attachment-url", courseId, {
+      attachment_id: attachmentId
+    }, signal);
+    if (attachment?.id !== attachmentId || typeof attachment.url !== "string" ||
+      !Number.isInteger(attachment.expires_in) || attachment.expires_in <= 0) {
+      throw new Error("Invalid homework attachment response");
+    }
+    var url = new URL(attachment.url);
+    if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid homework attachment URL");
+    return { url: url.href, expires_in: attachment.expires_in };
+  }
+
+  function scrollToHomeworkRevision(submissionId) {
+    var host = document.getElementById("lessonHomeworkHost");
+    if (!submissionId || !host || host.hidden || host.dataset.revisionSubmissionId !== submissionId ||
+      !host.querySelector(".lesson-homework__form")) return false;
+    host.scrollIntoView({ block: "start" });
+    return true;
+  }
+
+  function navigateToHomeworkRevision(courseId, detail) {
+    if (courseId !== getActiveCourseId() || detail.can_resubmit !== true || detail.status !== "revision_requested" ||
+      detail.homework.is_enabled !== true || typeof detail.lesson.slug !== "string" || !detail.lesson.slug) return;
+
+    var params = new URLSearchParams(window.location.search);
+    if (document.body.dataset.page === "lesson" && params.get("id") === detail.lesson.slug &&
+      scrollToHomeworkRevision(detail.submission_id)) return;
+
+    var url = new URL(getLessonUrlWithCourse(detail.lesson.slug), window.location.href);
+    url.searchParams.set("homework_revision", detail.submission_id);
+    navigateInternally(url.toString());
   }
 
   async function createStudentHomeworkUpload(homework, attachment) {
@@ -2677,6 +2748,7 @@
 
     host.hidden = true;
     host.innerHTML = "";
+    delete host.dataset.revisionSubmissionId;
     if (isPreviewMode() || !getTelegramInitData() || !homework) return;
 
     try {
@@ -2771,6 +2843,7 @@
 
       if (canSubmit) {
         var form = host.querySelector(".lesson-homework__form");
+        if (isRevisionRequested && submission.id) host.dataset.revisionSubmissionId = submission.id;
         var textarea = form.querySelector(".lesson-homework__textarea");
         var fileInputs = Array.from(form.querySelectorAll(".lesson-homework__file-input"));
         var uploadControls = Array.from(form.querySelectorAll(".lesson-homework__upload-control"));
@@ -4001,7 +4074,17 @@
         if (window.StartupScreen && typeof window.StartupScreen.hide === "function") window.StartupScreen.hide();
         if (rendered && !isPreviewMode() && window.StudentNavigation) {
           if (!getTelegramInitData()) window.StudentNavigation.setHomeworkAvailability("unavailable");
-          window.StudentNavigation.show({ getCourseId: getActiveCourseId, loadPage: fetchStudentHomeworkList });
+          window.StudentNavigation.show({
+            getCourseId: getActiveCourseId,
+            loadPage: fetchStudentHomeworkList,
+            loadDetail: fetchStudentHomeworkDetail,
+            loadAttachment: fetchStudentHomeworkAttachment,
+            formatFileSize: formatHomeworkFileSize,
+            onResubmit: navigateToHomeworkRevision
+          });
+          if (page === "lesson") {
+            scrollToHomeworkRevision(new URLSearchParams(window.location.search).get("homework_revision"));
+          }
         }
       };
 

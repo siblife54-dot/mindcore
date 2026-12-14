@@ -230,11 +230,12 @@ testHomeworkNavigationBootstrap().catch((error) => {
 
 async function testHomeworkCenterTransport() {
   const vm = require("node:vm");
-  const start = js.indexOf("async function fetchStudentHomeworkList(");
+  const start = js.indexOf("async function requestStudentHomeworkCenter(");
   const end = js.indexOf("async function createStudentHomeworkUpload(", start);
   const calls = [];
   const controller = new AbortController();
   const context = {
+    AbortController, setTimeout, clearTimeout, URL,
     getTelegramInitData: () => "signed",
     isPreviewMode: () => false,
     getActiveCourseId: () => "course-test",
@@ -258,7 +259,7 @@ async function testHomeworkCenterTransport() {
   assert.equal(calls[0].url, "https://supabase.example/functions/v1/get-student-homework-center");
   assert.equal(calls[0].method, "POST");
   assert.equal(calls[0].headers.Authorization, "Bearer anon");
-  assert.equal(calls[0].signal, controller.signal);
+  assert(calls[0].signal instanceof AbortSignal);
   assert.deepStrictEqual(JSON.parse(calls[0].body), {
     action: "list", course_id: "course-test", platform: "telegram", platform_auth_data: "signed", cursor,
   });
@@ -273,9 +274,36 @@ async function testHomeworkCenterTransport() {
   result = { ok: true, json: async () => ({ ...page, next_cursor: null, submissions: [] }) };
   assert.equal((await context.fetchStudentHomeworkList("course-test", null, controller.signal)).submissions.length, 0);
 
+  const detail = {
+    ok: true, submission_id: "0123", lesson: { slug: "lesson-1" }, homework: { is_enabled: true },
+    attempts: [{ attempt_number: 2, attachments: [{ id: "file-1" }] }],
+    review_version: "9007199254740999", seen_review_version: "9007199254740998", has_unread: true,
+  };
+  result = { ok: true, json: async () => detail };
+  assert.strictEqual(await context.fetchStudentHomeworkDetail("course-test", "0123", controller.signal), detail);
+  assert.equal(JSON.parse(calls.at(-1).body).action, "detail");
+  await assert.rejects(context.fetchStudentHomeworkDetail("course-test", "wrong-id", controller.signal), /Invalid homework detail/);
+  result = { ok: true, json: async () => ({ ...detail, review_version: 9007199254740999 }) };
+  await assert.rejects(context.fetchStudentHomeworkDetail("course-test", "0123", controller.signal), /Invalid homework detail/);
+  result = { ok: false, status: 404 };
+  await assert.rejects(context.fetchStudentHomeworkDetail("course-test", "0123", controller.signal), { status: 404 });
+  result = { ok: true, json: async () => ({
+    ok: true, attachment: { id: "file-1", url: "https://storage.example/path?signature=fake", expires_in: 300 },
+  }) };
+  const attachment = await context.fetchStudentHomeworkAttachment("course-test", "file-1", controller.signal);
+  assert.equal(attachment.url, "https://storage.example/path?signature=fake");
+  assert(calls.at(-1).url.endsWith("/get-student-homework-attachment-url"));
+  assert.equal(JSON.parse(calls.at(-1).body).attachment_id, "file-1");
+  for (const url of ["javascript:alert(1)", "https://user:pass@storage.example/path"]) {
+    result = { ok: true, json: async () => ({ ok: true, attachment: { id: "file-1", url, expires_in: 300 } }) };
+    await assert.rejects(context.fetchStudentHomeworkAttachment("course-test", "file-1", controller.signal), /Invalid homework attachment URL/);
+  }
+
   for (const pageSource of [html, fs.readFileSync("index.html", "utf8")]) {
     assert(pageSource.indexOf('src="./student-homework-list.js"') >= 0);
     assert(pageSource.indexOf('src="./student-homework-list.js"') < pageSource.indexOf('src="./student-navigation.js"'));
+    assert(pageSource.indexOf('src="./student-homework-detail.js"') > pageSource.indexOf('src="./student-homework-list.js"'));
+    assert(pageSource.indexOf('src="./student-homework-detail.js"') < pageSource.indexOf('src="./student-navigation.js"'));
   }
   console.log("Homework center transport, cursor and course isolation tests passed");
 }
