@@ -16,7 +16,7 @@ const lessonsLookup = student.indexOf('.from("lessons")');
 const homeworkLookup = student.indexOf('.from("lesson_homeworks")');
 const emptyLessons = student.indexOf('if (!lessonIds.length)');
 const emptyHomeworks = student.indexOf('if (!homeworkIds.length)');
-const studentAuth = student.indexOf("const context = await resolveStudentContext");
+const studentAuth = student.indexOf("context ??= await resolveStudentContext");
 assert(courseLookup > 0 && courseLookup < lessonsLookup, "Course existence must be checked first");
 assert(student.includes('if (!courseResult.data) throw new HomeworkAuthError("course_not_found", 404)'));
 assert(lessonsLookup < emptyLessons && emptyLessons < homeworkLookup,
@@ -79,7 +79,7 @@ async function testProgressionRules() {
   });
   const response = await handler(new Request("https://example.test", {
     method: "POST",
-    body: JSON.stringify({ course_id: "test", mode: "progression_rules" }),
+    body: JSON.stringify({ course_id: "test", mode: "progression_rules", include_center_summary: true }),
   }));
   assert.equal(response.status, 200);
   assert.deepStrictEqual(await response.json(), {
