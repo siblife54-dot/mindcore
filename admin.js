@@ -73,9 +73,8 @@
     homeworkDetailError: null,
     homeworkSelectedSubmissionId: null,
     homeworkDetailSequence: 0,
-    homeworkReviewSubmitting: false,
-    homeworkRevisionOpen: false,
-    homeworkReviewError: null
+    homeworkReviewDraft: null,
+    homeworkReviewsInFlight: new Set()
   };
   state.savedThemeId = "dark_premium";
   var tooltipState = {
@@ -376,6 +375,7 @@
     var nextTab = (tabId === "lesson_settings" || tabId === "content" || tabId === "students" || tabId === "sales" || tabId === "homework" || tabId === "connections") ? tabId : "appearance";
     var nextSection = getAdminSectionForTab(nextTab);
     if (state.activeAdminTab !== nextTab) retainQueuedHomeworkPlans();
+    if (state.activeAdminTab === "homework" && nextTab !== "homework") closeHomeworkReviewDetail();
     state.activeAdminSection = nextSection;
     state.activeAdminTab = nextTab;
 
@@ -765,9 +765,65 @@
     var previousAttempts = attempts.filter(function (item) { return item !== attempt; });
     var currentAttempt = renderHomeworkAttempt(attempt, true);
     var attemptHistory = previousAttempts.length ? '<section class="admin-homework-history"><h3>Предыдущие ответы</h3><div class="admin-homework-history__list">' + previousAttempts.map(function (item) { return renderHomeworkAttempt(item, false); }).join("") + "</div></section>" : "";
-    var revision = state.homeworkRevisionOpen ? '<div class="admin-homework-revision"><label for="homeworkRevisionComment">Комментарий ученику</label><textarea id="homeworkRevisionComment" required></textarea><p id="homeworkRevisionError" class="admin-field-error" hidden>Введите комментарий ученику.</p><button class="btn btn-primary" type="button" data-homework-review="request_revision"' + (state.homeworkReviewSubmitting ? " disabled" : "") + '>Отправить на доработку</button></div>' : "";
+    var draft = getHomeworkReviewDraft();
+    var controls = draft ? [
+      '<div class="admin-homework-review-fields">',
+      '<label for="homeworkReviewComment">Комментарий ученику</label>',
+      '<textarea id="homeworkReviewComment" rows="3" placeholder="Напишите комментарий к работе…" aria-describedby="homeworkReviewHint homeworkReviewError"></textarea>',
+      '<p id="homeworkReviewHint" class="admin-hint">Обязателен при отправке на доработку.</p>',
+      '<p id="homeworkReviewError" class="admin-field-error" role="alert" hidden></p>',
+      '<p id="homeworkReviewProgress" class="admin-hint" role="status" hidden>Отправляем результат проверки…</p>',
+      '<div class="admin-homework-review-actions">',
+      '<button class="btn btn-primary" type="button" data-homework-review="accept">Принять</button>',
+      '<button class="admin-btn-ghost" type="button" data-homework-review="request_revision">На доработку</button>',
+      '</div></div>'
+    ].join("") : "";
     root.hidden = false;
-    root.innerHTML = '<div class="admin-card admin-homework-detail-card"><div class="admin-homework-detail-head"><div><h2>' + escapeHtml(homeworkStudentName(detail.student)) + homeworkPlanBadge(detail.student) + '</h2><p><strong>Урок:</strong> ' + escapeHtml((detail.lesson && detail.lesson.title) || "—") + '</p><p><strong>Домашнее задание:</strong> ' + escapeHtml((detail.homework && detail.homework.title) || "—") + '</p></div><button class="admin-btn-ghost" type="button" data-homework-detail-close>Закрыть</button></div>' + currentAttempt + '<p id="homeworkReviewError" class="admin-field-error"' + (state.homeworkReviewError ? "" : " hidden") + '>' + escapeHtml(state.homeworkReviewError || "") + '</p><div class="admin-homework-review-actions"><button class="btn btn-primary" type="button" data-homework-review="accept"' + (state.homeworkReviewSubmitting ? " disabled" : "") + '>Принять</button><button class="admin-btn-ghost" type="button" data-homework-revision-toggle' + (state.homeworkReviewSubmitting ? " disabled" : "") + '>На доработку</button></div>' + revision + attemptHistory + "</div>";
+    root.innerHTML = '<div class="admin-card admin-homework-detail-card"><div class="admin-homework-detail-head"><div><h2>' + escapeHtml(homeworkStudentName(detail.student)) + homeworkPlanBadge(detail.student) + '</h2><p><strong>Урок:</strong> ' + escapeHtml((detail.lesson && detail.lesson.title) || "—") + '</p><p><strong>Домашнее задание:</strong> ' + escapeHtml((detail.homework && detail.homework.title) || "—") + '</p></div><button class="admin-btn-ghost" type="button" data-homework-detail-close>Закрыть</button></div>' + currentAttempt + controls + attemptHistory + "</div>";
+    if (!draft) return;
+    var input = document.getElementById("homeworkReviewComment");
+    input.value = draft.comment;
+    input.addEventListener("input", function () {
+      if (getHomeworkReviewDraft() !== draft) return;
+      draft.comment = input.value;
+      if (draft.commentRequired && draft.comment.trim()) {
+        draft.commentRequired = false;
+        draft.error = "";
+        updateHomeworkReviewControls(draft);
+      }
+    });
+    updateHomeworkReviewControls(draft);
+  }
+
+  function getHomeworkReviewDraft() {
+    var draft = state.homeworkReviewDraft;
+    return draft && state.activeAdminTab === "homework" && draft.courseId === getActiveCourseId() &&
+      draft.session === getAdminSessionToken() ? draft : null;
+  }
+
+  function updateHomeworkReviewControls(draft) {
+    var input = document.getElementById("homeworkReviewComment");
+    if (!input) return;
+    var pending = state.homeworkReviewsInFlight.has(draft.requestKey);
+    input.readOnly = pending || draft.outdated;
+    input.setAttribute("aria-invalid", draft.commentRequired ? "true" : "false");
+    var error = document.getElementById("homeworkReviewError");
+    error.textContent = draft.error;
+    error.hidden = !draft.error;
+    document.getElementById("homeworkReviewProgress").hidden = !pending;
+    document.getElementById("homeworkReviewDetail").querySelectorAll("[data-homework-review]").forEach(function (button) {
+      button.disabled = input.readOnly;
+    });
+  }
+
+  function closeHomeworkReviewDetail() {
+    state.homeworkDetailSequence += 1;
+    state.homeworkSelectedSubmissionId = null;
+    state.homeworkDetail = null;
+    state.homeworkDetailError = null;
+    state.homeworkDetailLoading = false;
+    state.homeworkReviewDraft = null;
+    renderHomeworkReviewDetail();
   }
 
   async function loadHomeworkReviewQueue(options) {
@@ -794,41 +850,112 @@
   }
 
   async function loadHomeworkReviewDetail(submissionId) {
-    var courseId = getActiveCourseId(), sequence = ++state.homeworkDetailSequence;
-    state.homeworkSelectedSubmissionId = submissionId; state.homeworkDetail = null; state.homeworkDetailError = null; state.homeworkReviewError = null; state.homeworkDetailLoading = true; state.homeworkRevisionOpen = false; renderHomeworkReviewDetail();
+    var courseId = getActiveCourseId(), session = getAdminSessionToken();
+    if (!courseId || !session || !submissionId) return;
+    var sequence = ++state.homeworkDetailSequence;
+    var draft = state.homeworkReviewDraft;
+    if (draft && (draft.courseId !== courseId || draft.session !== session || draft.submissionId !== submissionId)) {
+      state.homeworkReviewDraft = null;
+    }
+    state.homeworkSelectedSubmissionId = submissionId;
+    state.homeworkDetail = null;
+    state.homeworkDetailError = null;
+    state.homeworkDetailLoading = true;
+    renderHomeworkReviewDetail();
+
+    function isCurrent() {
+      return sequence === state.homeworkDetailSequence && courseId === getActiveCourseId() &&
+        session === getAdminSessionToken() && state.activeAdminTab === "homework";
+    }
+
     try {
       var config = getConfig();
       var response = await window.fetch(config.supabaseUrl + "/functions/v1/get-homework-submissions", { method: "POST", headers: Object.assign({ "Content-Type": "application/json", apikey: config.supabaseAnonKey, Authorization: "Bearer " + config.supabaseAnonKey }, getAdminSessionHeaders()), body: JSON.stringify({ action: "detail", course_id: courseId, submission_id: submissionId }) });
+      if (!isCurrent()) return;
       if (response.status === 401) { clearAdminSession(); window.location.href = "admin.html"; return; }
       var result = await response.json();
-      if (!response.ok || !result || result.ok !== true || !result.submission || !Array.isArray(result.attempts)) throw new Error();
-      if (sequence !== state.homeworkDetailSequence || courseId !== getActiveCourseId() || state.activeAdminTab !== "homework") return;
+      if (!isCurrent()) return;
+      if (!response.ok || !result || result.ok !== true || result.submission?.submission_id !== submissionId || !Array.isArray(result.attempts)) throw new Error();
+      var attempt = latestHomeworkAttempt(result.attempts);
+      if (result.submission.status === "pending_review" && attempt?.status === "pending_review" && attempt.id) {
+        if (state.homeworkReviewDraft?.attemptId !== attempt.id) {
+          state.homeworkReviewDraft = {
+            courseId: courseId, session: session, submissionId: submissionId, attemptId: attempt.id,
+            requestKey: JSON.stringify([courseId, submissionId]),
+            comment: "", error: "", commentRequired: false, outdated: false
+          };
+        }
+      } else {
+        state.homeworkReviewDraft = null;
+      }
       state.homeworkDetail = result;
       queueHomeworkPlans([result.student]);
-    } catch (error) { if (sequence === state.homeworkDetailSequence) state.homeworkDetailError = "Не удалось загрузить работу."; }
-    finally { if (sequence === state.homeworkDetailSequence) { state.homeworkDetailLoading = false; renderHomeworkReviewDetail(); } }
+    } catch (error) { if (isCurrent()) state.homeworkDetailError = "Не удалось загрузить работу."; }
+    finally { if (isCurrent()) { state.homeworkDetailLoading = false; renderHomeworkReviewDetail(); } }
   }
 
   async function reviewHomeworkSubmission(action) {
-    if (state.homeworkReviewSubmitting || !state.homeworkDetail) return;
-    var comment = null;
-    if (action === "request_revision") {
-      var input = document.getElementById("homeworkRevisionComment"); comment = input ? input.value.trim() : "";
-      if (!comment) { var required = document.getElementById("homeworkRevisionError"); if (required) required.hidden = false; return; }
+    var draft = getHomeworkReviewDraft();
+    if (!draft || draft.outdated || state.homeworkReviewsInFlight.has(draft.requestKey) ||
+        (action !== "accept" && action !== "request_revision")) return;
+    var input = document.getElementById("homeworkReviewComment");
+    if (!input) return;
+    draft.comment = input.value;
+    var comment = draft.comment.trim() || null;
+    draft.commentRequired = action === "request_revision" && !comment;
+    if (draft.commentRequired) {
+      draft.error = "Введите комментарий ученику.";
+      updateHomeworkReviewControls(draft);
+      input.focus();
+      return;
     }
-    var submissionId = state.homeworkDetail.submission.submission_id;
-    state.homeworkReviewSubmitting = true; state.homeworkReviewError = null; renderHomeworkReviewDetail();
+    var submissionId = draft.submissionId;
+    state.homeworkReviewsInFlight.add(draft.requestKey);
+    draft.error = "";
+    updateHomeworkReviewControls(draft);
+
+    function matchingDraft() {
+      var active = getHomeworkReviewDraft();
+      return active && active.courseId === draft.courseId && active.session === draft.session &&
+        active.submissionId === submissionId && active.attemptId === draft.attemptId ? active : null;
+    }
+
     try {
       var config = getConfig();
       var response = await window.fetch(config.supabaseUrl + "/functions/v1/review-homework-submission", { method: "POST", headers: Object.assign({ "Content-Type": "application/json", apikey: config.supabaseAnonKey, Authorization: "Bearer " + config.supabaseAnonKey }, getAdminSessionHeaders()), body: JSON.stringify({ submission_id: submissionId, action: action, review_comment: comment }) });
-      if (response.status === 401) { clearAdminSession(); window.location.href = "admin.html"; return; }
+      if (response.status === 401) {
+        if (matchingDraft()) { clearAdminSession(); window.location.href = "admin.html"; }
+        return;
+      }
       var result = await response.json();
       if (!response.ok || !result || result.ok !== true) throw new Error();
-      state.homeworkSubmissions = state.homeworkSubmissions.filter(function (item) { return String(item.submission_id) !== String(submissionId); });
-      state.homeworkDetail = null; state.homeworkDetailSequence += 1; renderHomeworkReviewDetail(); renderHomeworkReviewQueue();
-      showAdminNotice(action === "accept" ? "Домашнее задание принято" : "Работа отправлена на доработку");
-    } catch (error) { state.homeworkReviewError = "Не удалось проверить работу. Попробуйте ещё раз."; }
-    finally { state.homeworkReviewSubmitting = false; if (state.homeworkDetail) renderHomeworkReviewDetail(); }
+      var active = matchingDraft();
+      if (result.submission_id !== submissionId || result.attempt_id !== draft.attemptId) {
+        if (active) {
+          active.outdated = true;
+          active.error = "Ответ сервера относится к другой попытке. Закройте карточку и обновите список работ.";
+        }
+        return;
+      }
+      if (draft.courseId === getActiveCourseId() && draft.session === getAdminSessionToken() &&
+          draft.courseId === state.homeworkQueueCourseId) {
+        state.homeworkSubmissions = state.homeworkSubmissions.filter(function (item) {
+          return item.submission_id !== submissionId || item.latest_attempt?.id !== draft.attemptId;
+        });
+        renderHomeworkReviewQueue();
+      }
+      if (active) {
+        closeHomeworkReviewDetail();
+        showAdminNotice(action === "accept" ? "Домашнее задание принято" : "Работа отправлена на доработку");
+      }
+    } catch (error) {
+      var active = matchingDraft();
+      if (active) active.error = "Не удалось проверить работу. Попробуйте ещё раз.";
+    } finally {
+      state.homeworkReviewsInFlight.delete(draft.requestKey);
+      var current = getHomeworkReviewDraft();
+      if (current?.requestKey === draft.requestKey) updateHomeworkReviewControls(current);
+    }
   }
 
   async function openHomeworkAttachment(attachmentId, button) {
@@ -2219,6 +2346,7 @@
   }
 
   function clearAdminSession() {
+    if (state.homeworkSelectedSubmissionId) closeHomeworkReviewDetail();
     configureHomeworkPlans(null, false);
     refreshHomeworkPlanBadges();
     try {
@@ -5811,8 +5939,7 @@
       if (openButton) { void loadHomeworkReviewDetail(openButton.getAttribute("data-homework-open")); return; }
       if (event.target.closest("[data-homework-queue-retry]")) { void loadHomeworkReviewQueue({ refresh: true }); return; }
       if (event.target.closest("[data-homework-detail-retry]")) { void loadHomeworkReviewDetail(state.homeworkSelectedSubmissionId); return; }
-      if (event.target.closest("[data-homework-detail-close]")) { state.homeworkDetailSequence += 1; state.homeworkDetail = null; state.homeworkDetailError = null; renderHomeworkReviewDetail(); return; }
-      if (event.target.closest("[data-homework-revision-toggle]")) { state.homeworkRevisionOpen = true; renderHomeworkReviewDetail(); return; }
+      if (event.target.closest("[data-homework-detail-close]")) { closeHomeworkReviewDetail(); return; }
       var reviewButton = event.target.closest("[data-homework-review]");
       if (reviewButton && !reviewButton.disabled) { void reviewHomeworkSubmission(reviewButton.getAttribute("data-homework-review")); return; }
       var attachmentButton = event.target.closest("[data-homework-attachment]");
