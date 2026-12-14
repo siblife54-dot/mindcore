@@ -150,3 +150,80 @@ assert(homeworkHost < html.indexOf('class="row-actions"'));
 assert(html.slice(homeworkHost, html.indexOf(">", homeworkHost)).includes("hidden"));
 
 console.log("Student Homework UI regression assertions passed");
+
+async function testHomeworkNavigationBootstrap() {
+  const vm = require("node:vm");
+  const fetchFunction = js.slice(fetchStart, js.indexOf("async function requestStudentHomework(body)", fetchStart));
+  const navigation = fs.readFileSync("student-navigation.js", "utf8");
+  for (const page of [html, fs.readFileSync("index.html", "utf8")]) {
+    assert(page.includes('src="./student-navigation.js"'), "Student pages share the navigation component");
+  }
+  assert(!fs.readFileSync("admin.html", "utf8").includes("student-navigation.js"));
+  for (const lang of ["ru", "tr"]) {
+    const locale = fs.readFileSync("locales/" + lang + ".js", "utf8");
+    for (const key of ["title", "menu", "loading", "disabled", "error", "unavailable", "placeholder"]) {
+      assert(locale.includes('"homework.navigation.' + key + '"'), "Missing " + lang + " navigation label: " + key);
+    }
+  }
+  assert(navigation.includes("sheet.showModal()"), "Homework sheet should use native modal focus and inert behavior");
+
+  let requests = [];
+  let states = [];
+  let responses;
+  let telegram = "signed";
+  const context = {
+    getTelegramInitData: () => telegram,
+    isPreviewMode: () => false,
+    getActiveCourseId: () => "course-test",
+    window: { StudentNavigation: { setHomeworkAvailability: (state) => states.push(state) } },
+    async requestStudentHomework(input) {
+      requests.push(input);
+      const response = responses.shift();
+      if (response instanceof Error) throw response;
+      return response;
+    }
+  };
+  vm.runInNewContext(fetchFunction, context);
+  const homeworks = [{ id: "lesson-task" }];
+
+  for (const enabled of [true, false]) {
+    requests = [];
+    states = [];
+    responses = [{ homeworks, center_summary: { homework_enabled: enabled, unread_count: 24 } }];
+    assert.strictEqual(await context.fetchStudentHomeworks(), homeworks);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].include_center_summary, true);
+    assert.deepStrictEqual(states, [enabled ? "enabled" : "disabled"]);
+  }
+
+  requests = [];
+  states = [];
+  responses = [new Error("summary error"), { homeworks }];
+  assert.strictEqual(await context.fetchStudentHomeworks(), homeworks);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].include_center_summary, undefined);
+  assert.equal(requests[1].platform_auth_data, "signed");
+  assert.deepStrictEqual(states, ["error"]);
+
+  requests = [];
+  states = [];
+  responses = [{ homeworks }];
+  assert.strictEqual(await context.fetchStudentHomeworks(), homeworks);
+  assert.equal(requests.length, 1, "A valid legacy response can be used directly");
+  assert.deepStrictEqual(states, ["error"]);
+
+  requests = [];
+  responses = [new Error("summary error"), new Error("legacy request failed")];
+  await assert.rejects(context.fetchStudentHomeworks(), /legacy request failed/);
+
+  requests = [];
+  telegram = "";
+  assert.equal((await context.fetchStudentHomeworks()).length, 0);
+  assert.equal(requests.length, 0);
+  console.log("Homework navigation availability and compatibility tests passed");
+}
+
+testHomeworkNavigationBootstrap().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

@@ -171,3 +171,7 @@ body.modal-open,
 body.calculator-modal-open {
   overflow: hidden;
 }
+
+body:has(> .nutrition-modal:not([hidden])) {
+  overflow: hidden;
+}
