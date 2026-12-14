@@ -2564,6 +2564,38 @@
     };
   }
 
+  async function fetchStudentHomeworkList(courseId, cursor, signal) {
+    var telegramInitData = getTelegramInitData();
+    if (isPreviewMode() || !telegramInitData || courseId !== getActiveCourseId()) {
+      throw new Error("Homework list context unavailable");
+    }
+
+    var response = await fetch(String(getConfig().supabaseUrl || "").replace(/\/$/, "") + "/functions/v1/get-student-homework-center", {
+      method: "POST",
+      headers: getStudentHomeworkHeaders(),
+      body: JSON.stringify({
+        course_id: courseId,
+        platform: "telegram",
+        platform_auth_data: telegramInitData,
+        action: "list",
+        cursor: cursor
+      }),
+      signal: signal
+    });
+    if (!response.ok) throw new Error("Homework list request failed (HTTP " + response.status + ")");
+    var page = await response.json();
+    if (page?.ok !== true || typeof page.homework_enabled !== "boolean" || !Array.isArray(page.submissions) ||
+      !page.submissions.every(function (row) { return row && typeof row.submission_id === "string" && row.submission_id; }) ||
+      !["total", "pending_review", "accepted", "revision_requested"].every(function (key) {
+        return Number.isInteger(page.counts?.[key]) && page.counts[key] >= 0;
+      }) ||
+      (page.next_cursor !== null && (typeof page.next_cursor?.has_unread !== "boolean" ||
+        typeof page.next_cursor.last_activity_at !== "string" || typeof page.next_cursor.submission_id !== "string"))) {
+      throw new Error("Invalid homework list response");
+    }
+    return page;
+  }
+
   async function createStudentHomeworkUpload(homework, attachment) {
     var config = getConfig();
     var response = await fetch(String(config.supabaseUrl || "").replace(/\/$/, "") + "/functions/v1/create-homework-upload-url", {
@@ -3969,7 +4001,7 @@
         if (window.StartupScreen && typeof window.StartupScreen.hide === "function") window.StartupScreen.hide();
         if (rendered && !isPreviewMode() && window.StudentNavigation) {
           if (!getTelegramInitData()) window.StudentNavigation.setHomeworkAvailability("unavailable");
-          window.StudentNavigation.show();
+          window.StudentNavigation.show({ getCourseId: getActiveCourseId, loadPage: fetchStudentHomeworkList });
         }
       };
 

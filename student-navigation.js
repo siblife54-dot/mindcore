@@ -6,6 +6,8 @@
   var statusText;
   var sheet;
   var closeButton;
+  var homeworkList;
+  var homeworkListOptions;
   var availability = "loading";
   var scrollPosition;
   var closeTimer;
@@ -35,12 +37,15 @@
       '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg>',
       '</button>',
       '</header>',
-      '<div class="student-homework-sheet__content"><p></p></div>',
+      '<div class="student-homework-sheet__content"></div>',
       '</div>'
     ].join("");
     closeButton = sheet.querySelector(".student-homework-sheet__close");
     sheet.querySelector("h2").textContent = t("homework.navigation.title");
-    sheet.querySelector("p").textContent = t("homework.navigation.placeholder");
+    homeworkList = window.StudentHomeworkList.create(
+      sheet.querySelector(".student-homework-sheet__content"),
+      Object.assign({ onContextChange: closeHomeworkSheet }, homeworkListOptions)
+    );
     closeButton.setAttribute("aria-label", t("common.close"));
     closeButton.addEventListener("click", closeHomeworkSheet);
     var pointerStartedOnBackdrop = false;
@@ -70,10 +75,13 @@
     document.documentElement.classList.add("student-homework-open");
     homeworkButton.setAttribute("aria-expanded", "true");
     closeButton.focus({ preventScroll: true });
+    homeworkList.open();
   }
 
   function restorePage() {
     if (!scrollPosition || sheet.open) return;
+    homeworkList.stop();
+    homeworkList.reset();
     clearTimeout(closeTimer);
     closeTimer = undefined;
     sheet.classList.remove("is-closing");
@@ -89,6 +97,7 @@
 
   function closeHomeworkSheet() {
     if (!sheet.open || closeTimer !== undefined) return;
+    homeworkList.stop();
     sheet.classList.add("is-closing");
     closeTimer = window.setTimeout(function () {
       sheet.close();
@@ -144,8 +153,9 @@
     return button;
   }
 
-  function show() {
+  function show(options) {
     if (navigation) return;
+    homeworkListOptions = options;
     navigation = document.createElement("nav");
     navigation.className = "student-navigation";
     navigation.setAttribute("aria-label", t("homework.navigation.menu"));
