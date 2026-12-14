@@ -161,7 +161,7 @@ async function testHomeworkNavigationBootstrap() {
   assert(!fs.readFileSync("admin.html", "utf8").includes("student-navigation.js"));
   for (const lang of ["ru", "tr"]) {
     const locale = fs.readFileSync("locales/" + lang + ".js", "utf8");
-    for (const key of ["title", "menu", "loading", "disabled", "error", "unavailable", "placeholder"]) {
+    for (const key of ["title", "menu", "loading", "disabled", "error", "unavailable"]) {
       assert(locale.includes('"homework.navigation.' + key + '"'), "Missing " + lang + " navigation label: " + key);
     }
   }
@@ -224,6 +224,63 @@ async function testHomeworkNavigationBootstrap() {
 }
 
 testHomeworkNavigationBootstrap().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+
+async function testHomeworkCenterTransport() {
+  const vm = require("node:vm");
+  const start = js.indexOf("async function fetchStudentHomeworkList(");
+  const end = js.indexOf("async function createStudentHomeworkUpload(", start);
+  const calls = [];
+  const controller = new AbortController();
+  const context = {
+    getTelegramInitData: () => "signed",
+    isPreviewMode: () => false,
+    getActiveCourseId: () => "course-test",
+    getConfig: () => ({ supabaseUrl: "https://supabase.example/", supabaseAnonKey: "anon" }),
+    getStudentHomeworkHeaders: () => ({ apikey: "anon", Authorization: "Bearer anon" }),
+    async fetch(url, options) {
+      calls.push({ url, ...options });
+      return result;
+    }
+  };
+  const cursor = { submission_id: "0123", has_unread: false, last_activity_at: "2026-12-10T10:00:00.123456Z" };
+  const page = {
+    ok: true, homework_enabled: true,
+    counts: { total: 34, pending_review: 3, accepted: 28, revision_requested: 3 },
+    submissions: [{ submission_id: "0123" }],
+    next_cursor: cursor,
+  };
+  let result = { ok: true, json: async () => page };
+  vm.runInNewContext(js.slice(start, end), context);
+  assert.strictEqual(await context.fetchStudentHomeworkList("course-test", cursor, controller.signal), page);
+  assert.equal(calls[0].url, "https://supabase.example/functions/v1/get-student-homework-center");
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].headers.Authorization, "Bearer anon");
+  assert.equal(calls[0].signal, controller.signal);
+  assert.deepStrictEqual(JSON.parse(calls[0].body), {
+    action: "list", course_id: "course-test", platform: "telegram", platform_auth_data: "signed", cursor,
+  });
+
+  await assert.rejects(context.fetchStudentHomeworkList("other-course", null, controller.signal), /context unavailable/);
+  assert.equal(calls.length, 1, "Course mismatch must fail before sending the request");
+
+  result = { ok: false, status: 500 };
+  await assert.rejects(context.fetchStudentHomeworkList("course-test", null, controller.signal), /HTTP 500/);
+  result = { ok: true, json: async () => ({ ...page, counts: undefined }) };
+  await assert.rejects(context.fetchStudentHomeworkList("course-test", null, controller.signal), /Invalid homework list/);
+  result = { ok: true, json: async () => ({ ...page, next_cursor: null, submissions: [] }) };
+  assert.equal((await context.fetchStudentHomeworkList("course-test", null, controller.signal)).submissions.length, 0);
+
+  for (const pageSource of [html, fs.readFileSync("index.html", "utf8")]) {
+    assert(pageSource.indexOf('src="./student-homework-list.js"') >= 0);
+    assert(pageSource.indexOf('src="./student-homework-list.js"') < pageSource.indexOf('src="./student-navigation.js"'));
+  }
+  console.log("Homework center transport, cursor and course isolation tests passed");
+}
+
+testHomeworkCenterTransport().catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });
