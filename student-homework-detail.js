@@ -8,7 +8,10 @@
     var session;
 
     function isCurrent(current) {
-      return session === current && current.courseId === options.getCourseId() && !current.controller.signal.aborted;
+      if (session !== current || current.controller.signal.aborted) return false;
+      if (options.isContext(current.context)) return true;
+      options.onContextChange();
+      return false;
     }
 
     function cancel() {
@@ -197,6 +200,8 @@
         heading.append(ui.element("p", "", detail.homework.title));
       }
       heading.append(ui.statusBadge({ status: detail.status, latest_attempt_number: latest?.attempt_number }, t));
+      current.unreadIndicator = ui.unreadIndicator(t, detail.has_unread);
+      heading.append(current.unreadIndicator);
       root.replaceChildren(heading);
 
       if (latest) {
@@ -221,18 +226,55 @@
       }
     }
 
-    async function open(submissionId) {
+    function syncAfterDisplay(current) {
+      var dialog = root.closest("dialog");
+      var animations = dialog?.getAnimations?.() || [];
+
+      function schedule() {
+        if (!isCurrent(current)) return;
+        if (document.hidden) {
+          document.addEventListener("visibilitychange", schedule, { once: true, signal: current.controller.signal });
+          return;
+        }
+        window.requestAnimationFrame(function () { window.requestAnimationFrame(sync); });
+      }
+
+      async function sync() {
+        if (!isCurrent(current) || !dialog?.open || root.hidden) return;
+        if (document.hidden) return schedule();
+        try {
+          var state = await options.reviewDisplayed(current.context, current.detail);
+          if (!state || !isCurrent(current)) return;
+          // The displayed review_version stays bound to the rendered attempt and comment.
+          current.detail.seen_review_version = state.seen_review_version;
+          current.detail.has_unread = state.has_unread;
+          current.unreadIndicator.hidden = !state.has_unread;
+        } catch (error) {
+          if (!isCurrent(current)) return;
+          var message = ui.element("p", "student-homework-detail__feedback", t("homework.unread.syncError"));
+          message.setAttribute("role", "status");
+          current.unreadIndicator.parentElement.append(message);
+        }
+      }
+
+      Promise.allSettled(animations.map(function (animation) { return animation.finished; })).then(schedule);
+    }
+
+    async function open(context, submissionId) {
       stop();
-      var current = { courseId: options.getCourseId(), controller: new AbortController(), detail: null };
+      var current = { context: context, courseId: context.courseId, controller: new AbortController(), detail: null };
       session = current;
       showMessage("homework.detail.loading");
       try {
         current.detail = await options.loadDetail(current.courseId, submissionId, current.controller.signal);
-        if (isCurrent(current)) render(current);
+        if (isCurrent(current)) {
+          render(current);
+          syncAfterDisplay(current);
+        }
       } catch (error) {
         if (!isCurrent(current)) return;
         if (error.status === 404 || error.status === 403) showMessage("homework.detail.unavailable");
-        else showMessage("homework.detail.error", function () { void open(submissionId); });
+        else showMessage("homework.detail.error", function () { void open(context, submissionId); });
       }
     }
 
