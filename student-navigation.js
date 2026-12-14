@@ -123,12 +123,12 @@
   function refreshOnReturn() {
     var current = syncHomeworkContext();
     if (document.hidden || navigation.hidden || !current.authData || availability === "disabled" ||
-      current.summaryRequest || (sheet?.open && (closeTimer !== undefined || homeworkList.isLoading()))) return;
+      current.summaryRequest || (sheet?.open && closeTimer !== undefined)) return;
     var now = Date.now();
     if (!current.refreshOnResume && now - current.lastBackgroundRefresh < backgroundRefreshInterval) return;
     current.refreshOnResume = false;
     current.lastBackgroundRefresh = now;
-    if (sheet?.open) homeworkList.refresh();
+    if (sheet?.open) void homeworkList.refresh(true);
     else void refreshSummary(current);
   }
 
@@ -250,7 +250,7 @@
 
   function openHomeworkDetail(submissionId) {
     if (!sheet.open || closeTimer !== undefined) return;
-    if (!listRoot.hidden) listPosition = sheetContent.scrollTop;
+    if (!listRoot.hidden) listPosition = captureListPosition();
     selectedSubmissionId = submissionId;
     sheetTitle.textContent = t("homework.detail.title");
     listRoot.hidden = true;
@@ -267,8 +267,29 @@
     var selectedCard = homeworkList.getCard(selectedSubmissionId);
     if (selectedCard) selectedCard.focus({ preventScroll: true });
     else closeButton.focus({ preventScroll: true });
-    sheetContent.scrollTop = listPosition;
+    restoreListPosition(listPosition);
     selectedSubmissionId = undefined;
+  }
+
+  function captureListPosition() {
+    var top = sheetContent.getBoundingClientRect().top;
+    var cards = Array.from(listRoot.querySelectorAll("[data-submission-id]"));
+    var anchor = cards.find(function (card) { return card.getBoundingClientRect().bottom > top; });
+    return {
+      scrollTop: sheetContent.scrollTop,
+      anchorId: anchor?.dataset.submissionId,
+      offset: anchor ? anchor.getBoundingClientRect().top - top : 0
+    };
+  }
+
+  function restoreListPosition(position) {
+    var anchor = homeworkList.getCard(position.anchorId);
+    if (anchor) {
+      var currentOffset = anchor.getBoundingClientRect().top - sheetContent.getBoundingClientRect().top;
+      sheetContent.scrollTop += currentOffset - position.offset;
+    } else {
+      sheetContent.scrollTop = position.scrollTop;
+    }
   }
 
   function replaceHomeworkCards(replace) {
@@ -276,15 +297,10 @@
       replace();
       return;
     }
-    var top = sheetContent.getBoundingClientRect().top;
-    var cards = Array.from(listRoot.querySelectorAll("[data-submission-id]"));
-    var anchor = cards.find(function (card) { return card.getBoundingClientRect().bottom > top; });
-    var offset = anchor?.getBoundingClientRect().top;
+    var position = captureListPosition();
     var focusedId = document.activeElement?.dataset.submissionId;
-    var previousScroll = sheetContent.scrollTop;
     replace();
-    var newAnchor = homeworkList.getCard(anchor?.dataset.submissionId);
-    sheetContent.scrollTop = newAnchor ? sheetContent.scrollTop + newAnchor.getBoundingClientRect().top - offset : previousScroll;
+    restoreListPosition(position);
     if (focusedId) (homeworkList.getCard(focusedId) || closeButton).focus({ preventScroll: true });
   }
 

@@ -211,7 +211,7 @@
       }
       if (detail.can_resubmit === true && detail.homework.is_enabled === true &&
         detail.status === "revision_requested" && detail.lesson.slug) {
-        var resubmit = ui.element("button", "student-homework-detail__action btn btn-primary", t("homework.detail.resubmit"));
+        var resubmit = ui.element("button", "student-homework-detail__action student-homework-detail__resubmit btn btn-primary", t("homework.detail.resubmit"));
         resubmit.type = "button";
         resubmit.addEventListener("click", function () {
           if (isCurrent(current)) options.onResubmit(current.courseId, detail);
