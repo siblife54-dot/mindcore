@@ -35,6 +35,9 @@
   --accent-rgb: 139, 92, 246;
   --border: rgba(255, 255, 255, 0.09);
   --shadow: 0 14px 28px rgba(0, 0, 0, 0.35);
+  --notification-badge-bg: #DC302F;
+  --notification-badge-text: #FFFFFF;
+  --notification-badge-shadow: 0 2px 4px rgb(0 0 0 / 24%);
   --radius-lg: 20px;
   --radius-md: 18px;
   --dashboard-section-gap: 22px;
@@ -2634,21 +2637,23 @@ body .student-navigation .student-navigation__button {
 
 .student-navigation__badge {
   position: absolute;
-  inset-block-start: 0;
-  inset-inline-start: calc(50% + var(--student-nav-fab-size) / 2 - 6px);
+  inset-block-start: -6px;
+  inset-inline-start: calc(50% + var(--student-nav-fab-size) / 2 - 15px);
   display: grid;
   place-items: center;
   box-sizing: border-box;
-  min-width: 18px;
-  min-height: 18px;
+  min-inline-size: 21px;
+  block-size: 21px;
   padding-inline: 4px;
-  border: 1px solid var(--card);
+  border: 1px solid var(--notification-badge-text);
   border-radius: 999px;
-  background: var(--notification-bg);
-  color: var(--notification-text);
-  font-size: 11px;
-  font-weight: 700;
+  background: var(--notification-badge-bg);
+  color: var(--notification-badge-text);
+  box-shadow: var(--notification-badge-shadow);
+  font-size: 12px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 .student-navigation__badge[hidden],
