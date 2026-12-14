@@ -4083,7 +4083,7 @@ body[data-page="admin"] h5 { color: var(--admin-text); letter-spacing: -0.03em; 
 .admin-homework-detail-card { width: min(720px, 100%); max-height: calc(100vh - 48px); overflow-y: auto; display: grid; gap: 22px; }
 .admin-homework-detail-head, .admin-homework-review-actions, .admin-homework-attachment { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
 .admin-homework-review-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.admin-homework-attachments, .admin-homework-revision { display: grid; gap: 12px; }
+.admin-homework-attachments { display: grid; gap: 12px; }
 .admin-homework-attempt { display: grid; gap: 14px; padding: 18px; border: 1px solid var(--admin-border); border-radius: 16px; background: var(--admin-bg-elevated); }
 .admin-homework-attempt header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .admin-homework-attempt header time { color: var(--admin-text-secondary); }
@@ -4092,8 +4092,10 @@ body[data-page="admin"] h5 { color: var(--admin-text); letter-spacing: -0.03em; 
 .admin-homework-review-comment { display: grid; gap: 8px; padding: 14px; border-left: 3px solid var(--admin-border); background: var(--admin-bg); }
 .admin-homework-attachment { align-items: center; padding: 12px; border: 1px solid var(--admin-border); border-radius: 14px; background: var(--admin-bg-elevated); }
 .admin-homework-attachment span { display: block; margin-top: 4px; }
-.admin-homework-revision label { font-weight: 700; }
-.admin-homework-revision textarea { min-height: 110px; resize: vertical; }
+.admin-homework-review-fields { display: grid; gap: 8px; }
+.admin-homework-review-fields label { font-weight: 700; }
+.admin-homework-review-fields textarea { min-height: 90px; resize: vertical; font: inherit; }
+.admin-homework-review-fields p { margin: 0; }
 @media (max-width: 640px) {
   .admin-homework-review-queue { grid-template-columns: 1fr; }
   .admin-homework-review-card, .admin-homework-detail-head, .admin-homework-attempt header { flex-direction: column; }

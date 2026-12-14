@@ -7,7 +7,8 @@ const source = fs.readFileSync(path.join(__dirname, "..", "admin.js"), "utf8");
 const exposed = source.replace("  init();\n})();", `  globalThis.ui = {
   state, homeworkPlans, configureHomeworkPlans, homeworkPlanBadge, queueHomeworkPlans,
   renderHomeworkReviewQueue, renderHomeworkReviewDetail, loadHomeworkReviewQueue,
-  loadHomeworkReviewDetail, fetchCourseAccessSettings, clearAdminSession,
+  loadHomeworkReviewDetail, reviewHomeworkSubmission, closeHomeworkReviewDetail,
+  fetchCourseAccessSettings, clearAdminSession,
   setActiveAdminTab, renderStudentsSection, setStudentAccessDraft, saveStudentAccess
 };\n})();`);
 assert.notEqual(exposed, source);
@@ -21,8 +22,14 @@ function fixture() {
     "homeworkReviewState", "homeworkReviewQueue", "homeworkReviewDetail", "homeworkPendingBadge",
     "studentsState", "studentsTableBody", "studentsTable", "studentsPlanColumn", "studentsPagination",
     "studentsPageLabel", "studentsPagePrevious", "studentsPageNext",
+    "homeworkReviewComment", "homeworkReviewError", "homeworkReviewProgress",
   ]
     .map((id) => [id, { innerHTML: "", textContent: "", hidden: true, setAttribute() {}, classList: { toggle() {} } } ]));
+  const input = nodes.homeworkReviewComment;
+  const reviewButtons = [{}, {}];
+  input.addEventListener = (_event, listener) => { input.onInput = listener; };
+  input.focus = () => { input.focused = true; };
+  nodes.homeworkReviewDetail.querySelectorAll = () => reviewButtons;
   const storage = new Map([["mindcore_admin_session_token", "admin-session"]]);
   const window = {
     location: { search: "?course=course-a" }, APP_CONFIG: { supabaseUrl: "https://backend.test", supabaseAnonKey: "public-key" },
@@ -49,6 +56,8 @@ function fixture() {
     } }),
   };
   let respond = async (body) => ({ ok: true, ...body, status: "detected", plans: [{ code: "TEMEL", label: "TEMEL" }], complete: true });
+  let reviewDetail = () => ({ ok: true, submission: { submission_id: "work" }, student: { product_user_id: "same", display_name: "Ada" }, attempts: [] });
+  let submitReview = () => { assert.fail("Unexpected review request"); };
   window.fetch = async (url, options) => {
     const body = JSON.parse(options.body);
     calls.push({ url, options, body });
@@ -58,10 +67,14 @@ function fixture() {
       const result = await respond(body, options);
       return { ok: true, json: async () => result };
     }
+    if (url.endsWith("review-homework-submission")) {
+      assert.equal(options.headers["X-Admin-Session"], "admin-session");
+      return submitReview(body);
+    }
     assert(url.endsWith("get-homework-submissions"));
     return { ok: true, json: async () => body.action === "list"
       ? { ok: true, submissions: [submission("same"), submission("same")] }
-      : { ok: true, submission: { submission_id: "work" }, student: { product_user_id: "same", display_name: "Ada" }, attempts: [] } };
+      : reviewDetail(body) };
   };
   const context = vm.createContext({ window, document: {
     getElementById: (id) => nodes[id] || null,
@@ -76,8 +89,9 @@ function fixture() {
   window.MindCoreI18n = context.MindCoreI18n;
   vm.runInContext(exposed, context);
   context.ui.state.activeAdminTab = "homework";
-  return { ui: context.ui, nodes, calls, badges, timers, window, accessWrites,
+  return { ui: context.ui, nodes, calls, badges, timers, window, accessWrites, input, reviewButtons,
     setEnabled(value) { enabled = value; }, respond(fn) { respond = fn; }, advance(ms) { now += ms; },
+    reviewResponses(detail, submit) { reviewDetail = detail; submitReview = submit; },
     async idle() { for (let i = 0; i < 30 && (context.ui.homeworkPlans.active || context.ui.homeworkPlans.queue.length); i++) await tick();
       assert.equal(context.ui.homeworkPlans.active, 0); assert.equal(timers.size, 0); },
   };
@@ -320,5 +334,92 @@ function planCalls(f) {
   editing.ui.queueHomeworkPlans([{ product_user_id: "one" }]); await editing.idle();
   assert.equal(badge.innerHTML, "TEMEL"); assert.equal(editing.nodes.homeworkReviewDetail.innerHTML, "unsaved review comment");
   editing.ui.clearAdminSession(); assert.equal(editing.ui.homeworkPlans.cache.size, 0); assert.equal(badge.hidden, true); count++;
+
+  const review = fixture();
+  review.ui.configureHomeworkPlans("course-a", true);
+  let resolvePlan;
+  review.respond(body => new Promise(resolve => {
+    resolvePlan = () => resolve({ ok: true, ...body, status: "detected", complete: true, plans: [{ code: "OZEL" }] });
+  }));
+  const messages = [];
+  let attemptNumber = 1;
+  const attemptId = (id) => id + "-" + attemptNumber;
+  review.reviewResponses(({ submission_id }) => ({
+    ok: true, submission: { submission_id, status: "pending_review" },
+    student: { product_user_id: submission_id }, attempts: [{
+      id: attemptId(submission_id), status: "pending_review", attempt_number: attemptNumber,
+    }],
+  }), body => new Promise(resolve => messages.push({
+    body, finish(ok = true, id = attemptId(body.submission_id)) {
+      resolve({ ok, json: async () => ({ ok, submission_id: body.submission_id, attempt_id: id }) });
+    },
+  })));
+  const editComment = (comment) => { review.input.value = comment; review.input.onInput(); };
+
+  await review.ui.loadHomeworkReviewDetail("one");
+  editComment(" \n ");
+  await review.ui.reviewHomeworkSubmission("request_revision");
+  assert.equal(messages.length, 0);
+  assert.equal(review.input.focused, true);
+  assert.equal(review.nodes.homeworkReviewError.hidden, false);
+  const acceptEmpty = review.ui.reviewHomeworkSubmission("accept");
+  assert.equal(messages[0].body.review_comment, null);
+  messages[0].finish(); await acceptEmpty;
+  assert.equal(review.ui.state.homeworkReviewDraft, null);
+
+  await review.ui.loadHomeworkReviewDetail("one");
+  const original = "Первая строка\n<img src=x> & вторая строка";
+  editComment(original);
+  const plan = { hidden: true, getAttribute: () => "one" };
+  review.badges.push(plan);
+  resolvePlan(); await review.idle();
+  assert.equal(plan.innerHTML, "ÖZEL");
+  assert.equal(review.input.value, original);
+  review.ui.renderHomeworkReviewDetail();
+  assert.equal(review.input.value, original);
+  assert(!review.nodes.homeworkReviewDetail.innerHTML.includes(original));
+
+  const acceptFull = review.ui.reviewHomeworkSubmission("accept");
+  await review.ui.reviewHomeworkSubmission("request_revision");
+  assert.equal(messages.length, 2);
+  assert.deepEqual(messages[1].body, { submission_id: "one", action: "accept", review_comment: original });
+  assert(review.reviewButtons.every(button => button.disabled));
+  assert.equal(review.nodes.homeworkReviewProgress.hidden, false);
+  messages[1].finish(false); await acceptFull;
+  assert.equal(review.input.value, original);
+  assert.equal(review.nodes.homeworkReviewError.hidden, false);
+  assert(review.reviewButtons.every(button => !button.disabled));
+  const revise = review.ui.reviewHomeworkSubmission("request_revision");
+  assert.equal(messages[2].body.review_comment, original);
+  assert.equal(messages[2].body.action, "request_revision");
+
+  await review.ui.loadHomeworkReviewDetail("two");
+  resolvePlan(); await review.idle();
+  assert.equal(review.input.value, "");
+  editComment("Текст для второго ученика");
+  messages[2].finish(true, "one-1"); await revise;
+  assert.equal(review.ui.state.homeworkDetail.submission.submission_id, "two");
+  assert.equal(review.input.value, "Текст для второго ученика");
+  const late = review.ui.reviewHomeworkSubmission("accept");
+  review.window.location.search = "?course=course-b";
+  review.ui.configureHomeworkPlans("course-b", false);
+  await review.ui.loadHomeworkReviewDetail("two");
+  assert.equal(review.input.value, "");
+  editComment("Текст для другого курса");
+  messages[3].finish(false); await late;
+  assert.equal(review.nodes.homeworkReviewError.hidden, true);
+  assert.equal(review.input.value, "Текст для другого курса");
+
+  attemptNumber = 2;
+  await review.ui.loadHomeworkReviewDetail("two");
+  assert.equal(review.input.value, "");
+  editComment("Текст второй попытки");
+  const mismatch = review.ui.reviewHomeworkSubmission("accept");
+  messages[4].finish(true, "two-3"); await mismatch;
+  assert.match(review.nodes.homeworkReviewError.textContent, /другой попытке/);
+  assert(review.reviewButtons.every(button => button.disabled));
+  review.ui.closeHomeworkReviewDetail();
+  assert.equal(review.ui.state.homeworkReviewDraft, null);
+  console.log("Admin Homework review draft, retry and race scenarios passed");
   console.log(`Admin Homework plan badges: ${count} runtime scenarios passed`);
 })().catch((error) => { console.error(error); process.exitCode = 1; });

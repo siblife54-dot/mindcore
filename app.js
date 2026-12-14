@@ -2790,6 +2790,10 @@
         '</div>',
         '<ul class="lesson-homework__file-list" aria-live="polite" hidden></ul>'
       ].join("") : "";
+      var reviewComment = submission?.latest_attempt?.review_comment;
+      var reviewHtml = typeof reviewComment === "string" && reviewComment.trim()
+        ? '<div class="lesson-homework__review"><p class="lesson-homework__review-title">' + escapeHtml(t("homework.expertComment")) + '</p>' +
+          '<p class="lesson-homework__review-text">' + escapeHtml(reviewComment) + '</p></div>' : "";
       var statusHtml = "";
       if (submissionStatus === "pending_review") {
         statusHtml = '<div class="lesson-homework__status lesson-homework__status--pending" role="status">' +
@@ -2800,17 +2804,15 @@
           '<p class="lesson-homework__status-title">' + escapeHtml(t("homework.accepted")) + '</p>' +
           '<p class="lesson-homework__status-text">' + escapeHtml(t("homework.acceptedText")) + '</p></div>';
       } else if (isRevisionRequested) {
-        var reviewComment = submission.latest_attempt && submission.latest_attempt.review_comment;
-        statusHtml = '<div class="lesson-homework__status-wrap">' +
-          '<div class="lesson-homework__status lesson-homework__status--revision" role="status">' +
-          '<p class="lesson-homework__status-title">' + escapeHtml(t("homework.revision")) + '</p></div>' +
-          (reviewComment ? '<div class="lesson-homework__review"><p class="lesson-homework__review-title">' + escapeHtml(t("homework.expertComment")) + '</p>' +
-            '<p class="lesson-homework__review-text">' + escapeHtml(String(reviewComment)) + '</p></div>' : '') +
-          '</div>';
+        statusHtml = '<div class="lesson-homework__status lesson-homework__status--revision" role="status">' +
+          '<p class="lesson-homework__status-title">' + escapeHtml(t("homework.revision")) + '</p></div>';
       } else if (submission !== null) {
         statusHtml = '<div class="lesson-homework__status lesson-homework__status--unknown" role="status">' +
           '<p class="lesson-homework__status-text">' + escapeHtml(t("homework.statusUnavailable")) + '</p></div>';
         console.warn("[MindCore] Student Homework has an unknown submission status");
+      }
+      if ((submissionStatus === "accepted" || isRevisionRequested) && reviewHtml) {
+        statusHtml = '<div class="lesson-homework__status-wrap">' + statusHtml + reviewHtml + '</div>';
       }
 
       var homeworkTitle = homework.title === "Домашнее задание"

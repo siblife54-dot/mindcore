@@ -72,7 +72,7 @@ for (const key of [
 assert(homeworkRenderSource.includes('submissionStatus === "pending_review"'));
 assert(homeworkRenderSource.includes('submissionStatus === "accepted"'));
 assert(homeworkRenderSource.includes('submissionStatus === "revision_requested"'));
-assert(homeworkRenderSource.includes("escapeHtml(String(reviewComment))"));
+assert(homeworkRenderSource.includes("escapeHtml(reviewComment)"));
 assert(homeworkRenderSource.includes("escapeHtml(previousStudentText)"));
 assert(homeworkRenderSource.includes("submission.latest_attempt.student_text || \"\""));
 assert(!homeworkRenderSource.includes("latest_attempt.attachments"));
@@ -150,6 +150,43 @@ assert(homeworkHost < html.indexOf('class="row-actions"'));
 assert(html.slice(homeworkHost, html.indexOf(">", homeworkHost)).includes("hidden"));
 
 console.log("Student Homework UI regression assertions passed");
+
+async function testAcceptedHomeworkComment() {
+  const { runInNewContext } = require("node:vm");
+  const host = { hidden: true, dataset: {} };
+  const escapeHtml = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const context = {
+    document: { getElementById: () => host },
+    isPreviewMode: () => false,
+    getTelegramInitData: () => "signed",
+    HOMEWORK_ATTACHMENT_RULES: {},
+    t: (key) => key,
+    escapeHtml,
+    escapeAttr: escapeHtml,
+    console,
+  };
+  runInNewContext(homeworkRenderSource, context);
+  const homework = {
+    title: "Проверочное задание", allowed_response_types: ["text"],
+    submission: { status: "accepted", latest_attempt: { review_comment: "Строка 1\n<em>Строка 2</em> & <img>" } },
+  };
+  await context.renderLessonHomework({}, homework);
+  assert.match(host.innerHTML, /lesson-homework__status--accepted/);
+  assert(host.innerHTML.includes("Строка 1\n&lt;em&gt;Строка 2&lt;/em&gt; &amp; &lt;img&gt;"));
+  assert(!host.innerHTML.includes("<img>"));
+  assert(!host.innerHTML.includes("lesson-homework__form"));
+  for (const empty of [null, "", " \n "]) {
+    homework.submission.latest_attempt.review_comment = empty;
+    await context.renderLessonHomework({}, homework);
+    assert(!host.innerHTML.includes("lesson-homework__review"));
+  }
+  console.log("Accepted homework comment is displayed as safe multiline text and omitted when empty");
+}
+
+testAcceptedHomeworkComment().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
 
 async function testHomeworkNavigationBootstrap() {
   const vm = require("node:vm");
