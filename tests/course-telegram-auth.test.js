@@ -111,6 +111,12 @@ async function testHomeworkCycle(telegram, auth) {
   });
   const configurationRpc = supabase.rpc;
   supabase.rpc = async (name, payload) => {
+    if (name === "student_homework_center") {
+      assert.deepEqual(JSON.parse(JSON.stringify(payload)), {
+        p_action: "summary", p_product_user_id: "student", p_course_id: courseId,
+      });
+      return { data: { homework_enabled: true, unread_count: 0 } };
+    }
     if (!["submit_homework_attempt", "submit_homework_attempt_with_attachments"].includes(name)) {
       return configurationRpc(name, payload);
     }
@@ -182,6 +188,9 @@ async function testHomeworkCycle(telegram, auth) {
   let response = await read(bots[0]);
   assert.equal(response.status, 200);
   assert.equal((await response.json()).homeworks[0].submission, null);
+  response = await read(bots[0], { include_center_summary: true });
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).center_summary, { homework_enabled: true, unread_count: 0 });
 
   response = await submit(bots[1], { homework_id: homeworkId, student_text: "First attempt" });
   assert.equal(response.status, 200);
@@ -255,14 +264,102 @@ async function testHomeworkCycle(telegram, auth) {
   assert.equal(products.size, 1);
 }
 
+async function testHomeworkCenter(authUrl) {
+  const { handleRequest } = await import(moduleUrl("get-student-homework-center/handler.ts", {
+    "../_shared/homework-auth.ts": authUrl,
+    "../_shared/http.ts": moduleUrl("_shared/http.ts"),
+  }));
+  const fixture = studentFixture();
+  const fixtureRpc = fixture.supabase.rpc;
+  const calls = [];
+  const submissionId = "44444444-4444-4444-8444-444444444444";
+  let result = { data: { homework_enabled: true, unread_count: 1 } };
+  fixture.supabase.rpc = async (name, payload) => {
+    if (name !== "student_homework_center") return fixtureRpc(name, payload);
+    calls.push(payload);
+    assert.equal(payload.p_course_id, courseId);
+    assert.equal(payload.p_product_user_id, "student");
+    return result;
+  };
+  async function request(payload, bot = bots[0]) {
+    const response = await handleRequest(new Request("https://example.test", {
+      method: "POST", body: JSON.stringify({
+        course_id: courseId, platform: "telegram", platform_auth_data: signed(bot.token), ...payload,
+      }),
+    }), () => fixture.supabase);
+    return [response.status, await response.json()];
+  }
+  for (const bot of bots) {
+    assert.deepEqual(await request({ action: "summary" }, bot), [200, { ok: true, homework_enabled: true, unread_count: 1 }]);
+  }
+  assert.equal(calls.length, 3);
+  assert.equal(fixture.supabase.calls.length, 3, "one credential lookup per request");
+
+  result = { data: { submissions: [], next_cursor: null } };
+  const cursor = { last_activity_at: "2026-12-14T00:00:00.012345+00:00", submission_id: submissionId, has_unread: true };
+  assert.equal((await request({ action: "list", limit: 10, cursor }))[0], 200);
+  assert.deepEqual(calls.at(-1).p_cursor, cursor, "cursor retains database microseconds");
+  assert.equal(calls.at(-1).p_limit, 10);
+  result = { data: { submission_id: submissionId, attempts: [], review_version: "9007199254740993" } };
+  assert.equal((await request({ action: "detail", submission_id: submissionId }))[1].review_version, "9007199254740993");
+  result = { data: { review_version: "9007199254740994", seen_review_version: "9007199254740993", has_unread: true } };
+  assert.deepEqual(await request({ action: "mark_read", submission_id: submissionId, seen_review_version: "9007199254740993" }),
+    [200, { ok: true, ...result.data }]);
+  assert.equal(calls.at(-1).p_seen_review_version, "9007199254740993");
+  assert.equal((await request({ action: "mark_read", submission_id: submissionId, seen_review_version: 1 }))[0], 200);
+  assert.equal(calls.at(-1).p_seen_review_version, "1");
+
+  const callCount = calls.length;
+  for (const [payload, status] of [
+    [{ action: "detail", submission_id: "bad" }, 400],
+    [{ action: "summary", product_user_id: "another-student" }, 400],
+    [{ action: "summary", platform_auth_data: signed("999:unconfigured") }, 401],
+    [{ action: "summary", course_id: "other-course" }, 404],
+    [{ action: "list", limit: 51 }, 400],
+    [{ action: "list", cursor: { ...cursor, last_activity_at: "invalid" } }, 400],
+    [{ action: "mark_read", submission_id: submissionId, seen_review_version: "9223372036854775808" }, 400],
+  ]) assert.equal((await request(payload))[0], status);
+  const product = [...fixture.products.values()][0];
+  product.access_expires_at = "2020-01-01T00:00:00Z";
+  assert.deepEqual(await request({ action: "summary" }), [403, { ok: false, error: { code: "course_access_denied" } }]);
+  product.access_expires_at = fixture.accessExpires;
+  fixture.courseSettings.access_mode = "telegram_channel";
+  fixture.courseSettings.access_config = { channel_id: channels[0].chat_id };
+  const previousFetch = globalThis.fetch;
+  let membershipChecks = 0;
+  try {
+    globalThis.fetch = async (url) => {
+      membershipChecks += 1;
+      assert.equal(url, `https://api.telegram.org/bot${bots[0].token}/getChatMember`);
+      return Response.json({ ok: true, result: { status: "left" } });
+    };
+    assert.equal((await request({ action: "summary" }, bots[2]))[0], 403);
+    assert.equal(membershipChecks, 1);
+  } finally {
+    globalThis.fetch = previousFetch;
+    fixture.courseSettings.access_mode = "open";
+  }
+  assert.equal(calls.length, callCount, "unauthorized and invalid requests never reach the center RPC");
+  result = { error: { code: "P0001", message: "submission_not_found" } };
+  for (const action of ["detail", "mark_read"]) {
+    assert.deepEqual(await request({ action, submission_id: submissionId, seen_review_version: 1 }),
+      [404, { ok: false, error: { code: "submission_not_found" } }]);
+  }
+  result = { error: { code: "P0001", message: "invalid_review_version" } };
+  assert.equal((await request({ action: "mark_read", submission_id: submissionId, seen_review_version: 5 }))[0], 400);
+  result = { error: { code: "XX000", message: "private storage/key" } };
+  assert.deepEqual(await request({ action: "summary" }), [500, { ok: false, error: { code: "server_error" } }]);
+}
+
 (async () => {
   const telegramUrl = moduleUrl("_shared/course-telegram.ts");
   const telegram = await import(telegramUrl);
   const { getTelegramChannelToken, loadCourseTelegramCredentials, verifyCourseTelegramInitData,
     TelegramInitDataError, CourseTelegramConfigurationError } = telegram;
-  const auth = await import(moduleUrl("_shared/homework-auth.ts", {
+  const authUrl = moduleUrl("_shared/homework-auth.ts", {
     "../_shared/course-telegram.ts": telegramUrl,
-  }));
+  });
+  const auth = await import(authUrl);
   const { resolveStudentContext } = auth;
   const rpc = rpcFixture();
   const credentials = await loadCourseTelegramCredentials(rpc, courseId);
@@ -343,6 +440,8 @@ async function testHomeworkCycle(telegram, auth) {
     globalThis.fetch = previousFetch;
   }
   await testHomeworkCycle(telegram, auth);
+  await testHomeworkCenter(authUrl);
+  console.log("Student homework center HTTP contract and authorization passed");
   console.log("Homework Edge Function cycle passed, including the video boundary (314572800 bytes)");
   console.log("Course Telegram auth passed: three signing keys, legacy and rollback, channel checks and stable student identity");
 })().catch(error => {

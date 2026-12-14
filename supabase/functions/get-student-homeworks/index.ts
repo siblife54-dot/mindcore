@@ -28,6 +28,23 @@ Deno.serve(async (request: Request) => {
     if (!url || !key) throw new HomeworkAuthError("server_error", 500);
     const supabase = createClient(url, key, { auth: { autoRefreshToken: false, persistSession: false } });
     const courseId = input.course_id.trim();
+    const studentInput = {
+      courseId,
+      platform: String(input.platform).toLowerCase(),
+      platformAuthData: String(input.platform_auth_data),
+    };
+    let context;
+    let centerFields = {};
+    if (!progressionOnly && input.include_center_summary === true) {
+      context = await resolveStudentContext(supabase, studentInput);
+      const { data, error } = await supabase.rpc("student_homework_center", {
+        p_action: "summary", p_product_user_id: context.productUserId, p_course_id: context.courseId,
+      });
+      if (error || typeof data?.homework_enabled !== "boolean" || typeof data?.unread_count !== "number") {
+        throw new HomeworkAuthError("server_error", 500);
+      }
+      centerFields = { center_summary: { homework_enabled: data.homework_enabled, unread_count: data.unread_count } };
+    }
 
     // Course progression rules are independent of the student's submissions.
     const courseResult = await supabase.from("courses").select("course_id")
@@ -40,7 +57,7 @@ Deno.serve(async (request: Request) => {
     const lessonIds = (lessonsResult.data ?? []).map((row: Row) => row.id);
     if (!lessonIds.length) return progressionOnly
       ? jsonResponse({ ok: true, manual_completion_lesson_ids: [] })
-      : jsonResponse({ ok: true, homeworks: [] });
+      : jsonResponse({ ok: true, homeworks: [], ...centerFields });
 
     const homeworkResult = await supabase.from("lesson_homeworks")
       .select("id, lesson_id, title, description, allowed_response_types, unlock_rule")
@@ -57,14 +74,10 @@ Deno.serve(async (request: Request) => {
     }
 
     const homeworkIds = homeworks.map((row) => row.id);
-    if (!homeworkIds.length) return jsonResponse({ ok: true, homeworks: [] });
+    if (!homeworkIds.length) return jsonResponse({ ok: true, homeworks: [], ...centerFields });
 
     // Enabled Homework keeps the complete authentication and course-access gate.
-    const context = await resolveStudentContext(supabase, {
-      courseId,
-      platform: String(input.platform).toLowerCase(),
-      platformAuthData: String(input.platform_auth_data),
-    });
+    context ??= await resolveStudentContext(supabase, studentInput);
     if (context.courseId !== courseId) throw new HomeworkAuthError("course_access_denied", 403);
 
     // The trusted student id comes exclusively from resolveStudentContext.
@@ -86,7 +99,7 @@ Deno.serve(async (request: Request) => {
     for (const attempt of attempts) if (!latestBySubmission.has(attempt.submission_id)) latestBySubmission.set(attempt.submission_id, attempt);
     const submissionByHomework = new Map(submissions.map((row) => [row.homework_id, row]));
 
-    return jsonResponse({ ok: true, homeworks: homeworks.map((homework) => {
+    return jsonResponse({ ok: true, ...centerFields, homeworks: homeworks.map((homework) => {
       const submission = submissionByHomework.get(homework.id);
       if (!submission) return { ...homework, submission: null }; // null consistently means not submitted.
       const { homework_id: _homeworkId, ...publicSubmission } = submission;
