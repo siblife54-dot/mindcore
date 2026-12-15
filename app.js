@@ -3887,6 +3887,8 @@
   frame.removeAttribute("src");
 }
 
+    if (!isPreviewMode()) window.LessonVideoView?.init(main);
+
     // ===== Materials rendering (fixed) =====
     var attachmentsWrap = document.getElementById("attachmentsWrap");
     var attachmentsList = document.getElementById("attachmentsList");

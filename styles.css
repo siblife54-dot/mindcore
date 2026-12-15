@@ -605,6 +605,99 @@ a { color: inherit; }
   border: none;
 }
 
+.video-wrap.lesson-video-view__frame {
+  margin-bottom: 0;
+}
+
+.lesson-video-view__controls {
+  display: flex;
+  justify-content: flex-end;
+}
+
+body .lesson-video-view__controls > .lesson-video-view__button,
+body .lesson-video-view__frame > .lesson-video-view__button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+body .lesson-video-view__frame > .lesson-video-view__close[hidden] {
+  display: none;
+}
+
+.lesson-video-view__button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+
+html.lesson-video-view-open,
+html.lesson-video-view-open body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+html.lesson-video-view-open body {
+  visibility: hidden;
+}
+
+/* A filtered lesson block or clipped accordion can constrain its fixed descendants. */
+html.lesson-video-view-open body .lesson-video-view__ancestor {
+  overflow: visible;
+  transform: none;
+  filter: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  perspective: none;
+  contain: none;
+  will-change: auto;
+}
+
+body .lesson-video-view__frame.lesson-video-view__expanded {
+  --video-safe-top: max(env(safe-area-inset-top, 0px), var(--lesson-video-view-safe-top, 0px));
+  --video-safe-right: max(env(safe-area-inset-right, 0px), var(--lesson-video-view-safe-right, 0px));
+  --video-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--lesson-video-view-safe-bottom, 0px));
+  --video-safe-left: max(env(safe-area-inset-left, 0px), var(--lesson-video-view-safe-left, 0px));
+  --video-controls-height: 44px;
+  --video-available-width: calc(var(--lesson-video-view-width) - var(--video-safe-left) - var(--video-safe-right));
+  --video-available-height: calc(var(--lesson-video-view-height) - var(--video-safe-top) - var(--video-safe-bottom) - var(--video-controls-height));
+  --video-frame-width: min(var(--video-available-width), calc(var(--video-available-height) * 16 / 9));
+  --video-frame-height: min(var(--video-available-height), calc(var(--video-available-width) * 9 / 16));
+  position: fixed;
+  inset: var(--lesson-video-view-top) auto auto var(--lesson-video-view-left);
+  z-index: 100;
+  width: var(--lesson-video-view-width);
+  height: var(--lesson-video-view-height);
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: #000;
+  color: #fff;
+  box-shadow: none;
+  visibility: visible;
+}
+
+body .lesson-video-view__expanded > iframe {
+  position: absolute;
+  inset: auto;
+  top: calc(var(--video-safe-top) + var(--video-controls-height) + (var(--video-available-height) - var(--video-frame-height)) / 2);
+  left: calc(var(--video-safe-left) + (var(--video-available-width) - var(--video-frame-width)) / 2);
+  width: var(--video-frame-width) !important;
+  height: var(--video-frame-height) !important;
+}
+
+.lesson-video-view__expanded > .lesson-video-view__close {
+  position: absolute;
+  top: var(--video-safe-top);
+  right: var(--video-safe-right);
+}
+
 
 .video-link-card {
   margin: 14px 0;
